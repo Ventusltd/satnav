@@ -12472,3 +12472,13 @@ WHAT THIS LICENCE DOES NOT COVER:
   worth nothing to the adopter who relied on it.
 
 END FILE
+
+==============================================================================
+EXPORT VERIFICATION
+==============================================================================
+Files: 102
+Code/config files (.js/.mjs/.py/.html/.yml): 83
+Physical lines in code/config files: 10020
+Physical lines across all included files: 11444
+Original included bytes: 710259
+Each extracted file body was verified against its Git blob SHA-1 and byte size in the pinned repository tree. Missing selected files: 0. No duplicate repository paths. Repeated content under different paths is intentionally retained. No claim of full runtime closure or served-browser byte verification.
