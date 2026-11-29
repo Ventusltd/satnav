@@ -7212,3 +7212,754 @@ const server=await createPreviewServer(Number(process.argv[2]||8768));
 console.log(`Native M1 candidate http://127.0.0.1:${server.address().port}/atlas/v/satnav-native-m1/`);
 
 END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/survey/browser.py
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 48a1c6802bee933a63473fdb25a9872590cd3979
+UTF-8 BYTES 6061 | PHYSICAL LINES 103
+==============================================================================
+BEGIN FILE
+"""Test the actual survey controls and local download using simulated device fixes."""
+
+import json
+import os
+import runpy
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+GPS_SPY = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'compact-browser.py'))['GPS_SPY']
+SITE = os.environ.get('SURVEY_TEST_URL', 'http://127.0.0.1:8873/atlas/v/satnav-survey-202611281318/')
+
+
+def check(browser, label, width, height):
+    context = browser.new_context(viewport={'width': width, 'height': height}, is_mobile=True,
+                                  has_touch=True, accept_downloads=True)
+    context.add_init_script(GPS_SPY)
+    page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        page.goto(SITE, wait_until='domcontentloaded', timeout=60000)
+        scope = page.locator('#satnav-survey')
+        expect(page.locator('#satnav-from')).to_be_enabled(timeout=60000)
+        expect(scope.locator('summary')).to_be_visible(timeout=15000)
+        scope.locator('summary').tap()
+        expect(scope.get_by_role('button', name='Record track')).to_be_disabled()
+        assert page.evaluate('window.__lineGpsTest.records.starts') == []
+        page.locator('#satnav-location').tap()
+        page.evaluate('window.__lineGpsTest.emit([0, 51], 6)')
+        page.evaluate("""() => document.querySelector('#satnav-compact').satnavSurvey.replacePlan(
+            [[0,51], [.001,51], [.001,51.001]])""")
+        scope.get_by_role('button', name='Close perimeter').tap()
+        expect(scope.locator('[data-plan]')).to_contain_text('Planned perimeter')
+        scope.get_by_role('button', name='Record track').tap()
+        page.evaluate('window.__lineGpsTest.emit([0,51], 4)')
+        expect(scope.locator('[data-track]')).to_contain_text('1 fix')
+        page.evaluate('window.__lineGpsTest.emit([0.0001,51], 5)')
+        expect(scope.locator('[data-track]')).to_contain_text('2 fixes')
+        scope.get_by_role('button', name='Pause track').tap()
+        page.evaluate('window.__lineGpsTest.emit([.5,51], 5)')
+        scope.get_by_role('button', name='Resume track').tap()
+        page.evaluate('window.__lineGpsTest.emit([.001,51], 6)')
+        expect(scope.locator('[data-track]')).to_contain_text('3 fixes')
+        page.evaluate('window.__lineGpsTest.emit([.8,51], 75)')
+        page.evaluate('window.__lineGpsTest.emit([.0011,51], 9)')
+        expect(scope.locator('[data-track]')).to_contain_text('4 fixes')
+        page.locator('#satnav-stop').tap()
+        expect(scope.locator('[data-track]')).to_contain_text('Stopped')
+        expect(scope.get_by_role('button', name='Record track')).to_be_disabled()
+        assert page.evaluate('window.__lineGpsTest.records') == {'starts': [1], 'stops': [1]}
+        with page.expect_download(timeout=10000) as event:
+            scope.get_by_role('button', name='Export GeoJSON').tap()
+        download = event.value
+        assert download.suggested_filename.endswith('.geojson')
+        data = json.loads(Path(download.path()).read_text())
+        roles = [f['properties']['satnavRole'] for f in data['features']]
+        assert roles.count('waypoint') == 3 and roles.count('perimeter') == 1
+        assert roles.count('walked-track') == 1 and roles.count('walked-fix') == 2
+        measured = next(f for f in data['features'] if f['properties']['satnavRole'] == 'walked-track')
+        assert measured['geometry']['coordinates'] == [[0,51],[.0001,51]]
+        assert measured['properties']['accuracyM'] == [4,5]
+        assert measured['properties']['timestampMs'][1] > measured['properties']['timestampMs'][0]
+        page.wait_for_function("""() => window.__GRIDATLAS_V9_MAP__.getSource('satnav-field-survey')
+            ?.serialize().data.features.filter(f => f.properties.satnavRole === 'walked-fix').length === 2""")
+        scope.get_by_role('button', name='Open perimeter').tap()
+        expect(scope.locator('[data-plan]')).to_be_empty()
+        # The follower bounds lateral deviation on long legs. Ordered compass guidance still returns to FROM.
+        long_ring = [[0, 51], [.02, 51], [.02, 51.001]]
+        guidance = page.locator('#satnav-guide')
+        page.locator('#satnav-location').tap()
+        page.evaluate('at => window.__lineGpsTest.emit(at, 3)', long_ring[0])
+        page.evaluate("pins => document.querySelector('#satnav-compact').satnavSurvey.replacePlan(pins)", long_ring)
+        scope.get_by_role('button', name='Close perimeter').tap()
+        expect(scope.locator('[data-plan]')).to_contain_text('Deviation unavailable on legs over 1 km')
+        for point, expected_target in zip(long_ring, ['Pin 2', 'Pin 3', 'Return to FROM']):
+            page.evaluate('at => window.__lineGpsTest.emit(at, 3)', point)
+            expect(guidance).to_contain_text(expected_target)
+        expect(guidance).to_contain_text('true')
+        expect(guidance).to_contain_text('remaining')
+        page.evaluate('at => window.__lineGpsTest.emit(at, 3)', long_ring[0])
+        expect(guidance).to_have_text('Arrived at the final pin')
+        page.locator('#satnav-stop').tap()
+        assert not errors, errors
+        print(f'{label} {width}×{height} · perimeter, watch, pause, gaps, actual GeoJSON download passed', flush=True)
+    finally:
+        context.close()
+
+
+if __name__ == '__main__':
+    with sync_playwright() as playwright:
+        for engine in os.environ.get('SURVEY_BROWSERS', 'chromium,webkit').split(','):
+            options = {}
+            if engine == 'chromium':
+                options['args'] = ['--enable-webgl', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']
+                if os.environ.get('CHROMIUM_PATH'):
+                    options['executable_path'] = os.environ['CHROMIUM_PATH']
+            browser = getattr(playwright, engine).launch(**options)
+            try:
+                for dimensions in [(390,664), (664,390)]:
+                    check(browser, engine, *dimensions)
+            finally:
+                browser.close()
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/survey/interchange.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB c63189a64a8d14c5fd6157df3b271c00de2541e3
+UTF-8 BYTES 8867 | PHYSICAL LINES 183
+==============================================================================
+BEGIN FILE
+// SPDX-License-Identifier: Apache-2.0
+// Bridge the two Ventus GeoJSON encodings without promoting measured fixes to design.
+import { fromGisSnapshot, normaliseGeoJSON } from '../interchange/geojson.mjs';
+
+const MAX_COORDINATES = 20000;
+const roles = new Set(['waypoint', 'planned-route', 'perimeter', 'walked-track', 'walked-fix']);
+const defaultRole = { Point: 'waypoint', LineString: 'planned-route', Polygon: 'perimeter' };
+export const GIS_TYPES = {
+  export_cable: ['LineString', 'Export cable'],
+  '33kv_radial': ['LineString', '33 kV radial'],
+  export_cable_pin: ['Point', 'Cable pin'],
+  poi: ['Point', 'Grid connection'],
+  private_sub: ['Point', 'Customer substation'],
+  string_substation: ['Point', 'String substation'],
+  central_inverter: ['Point', 'Central inverter'],
+  bess_compound: ['Point', 'BESS compound'],
+  array_boundary: ['Polygon', 'Array boundary'],
+  skid_footprint: ['Polygon', 'Skid footprint'],
+  central_footprint: ['Polygon', 'Central inverter footprint'],
+  bess_footprint: ['Polygon', 'BESS footprint'],
+};
+export const RADIAL_NAMES = {
+  collector_trunk: '33 kV collector trunk',
+  block_branch: '33 kV block branch',
+};
+const geographicReferences = new Set([
+  'EPSG:4326', 'OGC:CRS84', 'urn:ogc:def:crs:OGC:1.3:CRS84', 'urn:ogc:def:crs:EPSG::4326',
+]);
+
+function featuresOf(data) {
+  if (data?.type === 'FeatureCollection') return data.features;
+  if (data?.type === 'Feature') return [data];
+  if (Object.hasOwn(defaultRole, data?.type)) return [{type: 'Feature', geometry: data}];
+  throw new Error('Expected a GeoJSON point, line, polygon or feature collection');
+}
+
+function sampleProperty(properties, key, legacyKey) {
+  if (properties[key] !== undefined && properties[legacyKey] !== undefined &&
+      properties[key] !== properties[legacyKey]) {
+    throw new Error('Conflicting measured fix metadata');
+  }
+  const value = properties[key] === undefined ? properties[legacyKey] : properties[key];
+  if (value !== undefined && value !== null && (!Number.isFinite(value) || value < 0)) {
+    throw new Error('Invalid measured fix metadata');
+  }
+  return value;
+}
+
+function countCoordinates(feature) {
+  const geometry = feature.geometry;
+  if (geometry.type === 'Point') return 1;
+  if (geometry.type === 'Polygon') return geometry.coordinates[0].length;
+  return geometry.coordinates.length;
+}
+
+function normaliseFeature(feature) {
+  if (feature?.type !== 'Feature' || !feature.geometry) throw new Error('Invalid GeoJSON feature');
+  const properties = feature.properties ?? {};
+  if (typeof properties !== 'object' || Array.isArray(properties)) throw new Error('Invalid feature properties');
+  const gisType = Object.hasOwn(GIS_TYPES, properties.type) ? properties.type : null;
+  if (gisType && GIS_TYPES[gisType][0] !== feature.geometry.type) throw new Error('GIS feature type and geometry disagree');
+  const electricalRole = gisType === '33kv_radial' && Object.hasOwn(RADIAL_NAMES, properties.role);
+  const navigationRole = electricalRole ? undefined : properties.role;
+  const role = properties.satnavRole ?? navigationRole ?? defaultRole[feature.geometry.type];
+  if (!roles.has(role)) throw new Error('Unsupported feature role or geometry');
+  if (properties.satnavRole != null && navigationRole != null && properties.satnavRole !== navigationRole) {
+    throw new Error('Conflicting planned and measured feature roles');
+  }
+
+  // The existing validator handles bounds, 2D coordinates, ring closure and track arrays.
+  // A single received fix is still measured even when it has no adjacent line segment.
+  const baseRole = role === 'walked-fix' ? 'waypoint' : role;
+  const [result] = normaliseGeoJSON({
+    ...feature,
+    properties: {...properties, satnavRole: baseRole},
+  }).features;
+  if (Number.isFinite(feature.id)) result.id = feature.id;
+  result.properties.satnavRole = role;
+  if (gisType && !['walked-fix', 'walked-track'].includes(role)) {
+    result.properties.type = gisType;
+    const radial = electricalRole ? properties.role : properties.gisRole;
+    if (gisType === '33kv_radial' && Object.hasOwn(RADIAL_NAMES, radial)) result.properties.gisRole = radial;
+    if (!result.properties.name && ['poi', 'private_sub'].includes(gisType) && typeof properties.selected_substation_name === 'string') {
+      result.properties.name = properties.selected_substation_name.trim().slice(0, 200);
+    }
+  }
+  if (properties.gisReferenceOnly === true) result.properties.gisReferenceOnly = true;
+  if (role === 'walked-fix') {
+    const timestamp = sampleProperty(properties, 'timestampMs', 'timestamp');
+    const accuracy = sampleProperty(properties, 'accuracyM', 'accuracy');
+    if (timestamp !== undefined) result.properties.timestampMs = timestamp;
+    if (accuracy !== undefined) result.properties.accuracyM = accuracy;
+  }
+  if ((role === 'walked-fix' || role === 'waypoint') && properties.order !== undefined) {
+    if (!Number.isSafeInteger(properties.order) || properties.order < 0) throw new Error('Invalid point order');
+    result.properties.order = properties.order;
+  }
+  return result;
+}
+
+function validatePointOrder(features, role) {
+  const points = features.filter(feature => feature.properties.satnavRole === role);
+  if (!points.some(feature => feature.properties.order !== undefined)) return;
+  const ordered = [...points].sort((a, b) => a.properties.order - b.properties.order);
+  if (ordered.some((feature, index) => feature.properties.order !== index)) throw new Error('Invalid point order');
+  if (role === 'walked-fix') {
+    let previous = -Infinity;
+    for (const feature of ordered) {
+      const time = feature.properties.timestampMs;
+      if (time == null) continue;
+      if (time < previous) throw new Error('Measured fix times are out of order');
+      previous = time;
+    }
+  }
+  let index = 0;
+  for (let i = 0; i < features.length; i++) {
+    if (features[i].properties.satnavRole === role) features[i] = ordered[index++];
+  }
+}
+
+function validateMeasuredOrder(features) {
+  if (!features.some(feature => feature.properties.satnavRole === 'walked-track')) {
+    validatePointOrder(features, 'walked-fix');
+    return;
+  }
+  // The first V3 exporter counted all samples; its successor counted isolated fixes.
+  // Both encodings retain segment order in the FeatureCollection.
+  let sampleIndex = 0;
+  let singletonIndex = 0;
+  let globalOrder = true;
+  let singletonOrder = true;
+  for (const {geometry, properties} of features) {
+    if (properties.satnavRole === 'walked-track') sampleIndex += geometry.coordinates.length;
+    if (properties.satnavRole !== 'walked-fix') continue;
+    if (properties.order !== undefined) {
+      globalOrder = globalOrder && properties.order === sampleIndex;
+      singletonOrder = singletonOrder && properties.order === singletonIndex;
+      if (!globalOrder && !singletonOrder) throw new Error('Invalid measured sample order');
+    }
+    sampleIndex++;
+    singletonIndex++;
+  }
+}
+
+export function readSurveyLayout(input) {
+  const data = typeof input === 'string' ? JSON.parse(input) : input;
+  if (data?.schema === 'ventus.gis-route.v1') return fromGisSnapshot(data);
+  if (data?.crs != null && !geographicReferences.has(data.crs?.properties?.name)) {
+    throw new Error('Reproject the layout to WGS84 longitude and latitude before importing');
+  }
+  const features = featuresOf(data);
+  // SV02 pins and SV06 recorded fixes have independent limits. The V3 exporter
+  // can include both, the planned line repeating the pins, and a closed perimeter.
+  if (!Array.isArray(features) || features.length > 4 * MAX_COORDINATES) throw new Error('GeoJSON feature limit exceeded');
+  const ids = new Set();
+  const counts = new Map();
+  const result = features.map(feature => {
+    const clean = normaliseFeature(feature);
+    const role = clean.properties.satnavRole;
+    const group = role === 'walked-fix' ? 'walked-track' : role;
+    const count = (counts.get(group) ?? 0) + countCoordinates(clean);
+    if (count > MAX_COORDINATES) throw new Error('GeoJSON limit is 20,000 coordinates per layer');
+    counts.set(group, count);
+    if (clean.id !== undefined && ids.has(clean.id)) throw new Error('Duplicate GeoJSON feature ID');
+    if (clean.id !== undefined) ids.add(clean.id);
+    return clean;
+  });
+  validatePointOrder(result, 'waypoint');
+  validateMeasuredOrder(result);
+  return {type: 'FeatureCollection', features: result};
+}
+
+// Only explicitly planned geometry can replace the route in the map editor.
+export function editableCoordinates(feature) {
+  const clean = normaliseFeature(feature);
+  if (clean.properties.gisReferenceOnly) return null;
+  switch (clean.properties.satnavRole) {
+    case 'waypoint': return [clean.geometry.coordinates];
+    case 'planned-route': return clean.geometry.coordinates;
+    case 'perimeter': return clean.geometry.coordinates[0].slice(0, -1);
+    default: return null;
+  }
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/survey/interchange.test.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB e17042503bb6cb26e235d48a0201f9943598857e
+UTF-8 BYTES 6484 | PHYSICAL LINES 103
+==============================================================================
+BEGIN FILE
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {editableCoordinates, readSurveyLayout} from './interchange.mjs';
+
+const a = [-0.1, 51.50], b = [-0.11, 51.51], c = [-0.10, 51.51];
+const feature = (type, coordinates, properties = {}) => ({type: 'Feature', geometry: {type, coordinates}, properties});
+const collection = (...features) => ({type: 'FeatureCollection', features});
+const legacyFix = (point, order, timestamp) => feature('Point', point, {role: 'walked-fix', accuracy: 3, timestamp, order});
+
+test('legacy GPS fix roundtrips as a single measured sample, separate from editable pins', () => {
+  const data = {...collection(legacyFix(a, 0, 10500), feature('Point', b, {role: 'waypoint', order: 0})), schema:'ventus.satnav.geojson.v1'};
+  const parsed = readSurveyLayout(data);
+  assert.deepEqual(parsed.features[0].properties, {satnavRole:'walked-fix', accuracyM:3, timestampMs:10500, order:0});
+  assert.equal(editableCoordinates(parsed.features[0]), null);
+  assert.deepEqual(editableCoordinates(parsed.features[1]), [b]);
+  assert.deepEqual(readSurveyLayout(JSON.stringify(parsed)), parsed);
+});
+
+test('canonical recorded lines and singleton fixes remain separate across a recording break', () => {
+  const data = collection(
+    feature('LineString', [a,b], {satnavRole:'planned-route'}),
+    feature('LineString', [b,c], {satnavRole:'walked-track', accuracyM:[2,5], timestampMs:[27000,28000]}),
+    feature('Point', a, {satnavRole:'walked-fix', accuracyM:7, timestampMs:45000}),
+  );
+  const actual = readSurveyLayout(JSON.stringify(data));
+  assert.deepEqual(actual, data);
+  assert.deepEqual(actual.features.map(editableCoordinates), [[a,b], null, null]);
+});
+
+test('singleton track with unknown sample metadata keeps it absent or explicitly null', () => {
+  const data=collection(feature('Point',a,{satnavRole:'walked-fix', timestampMs:null}));
+  assert.deepEqual(readSurveyLayout(data),data);
+});
+
+test('editing accepts only line, perimeter and waypoint roles, preserving a separate source', () => {
+  const polygon = feature('Polygon', [[a,b,c,a]], {role:'perimeter', name:'Site perimeter'});
+  const vertices = editableCoordinates(polygon);
+  assert.deepEqual(vertices,[a,b,c]);
+  vertices[0][0]=0;
+  assert.deepEqual(polygon.geometry.coordinates,[[a,b,c,a]]);
+  assert.equal(editableCoordinates(feature('LineString',[a,b],{role:'walked-track'})),null);
+  assert.deepEqual(editableCoordinates(feature('LineString',[a,b])),[a,b]);
+});
+
+test('legacy explicit order controls pin sequence and measured time sequence', () => {
+  const ordered = readSurveyLayout(collection(
+    legacyFix(c,1,20000), feature('Point',b,{role:'waypoint',order:1}),
+    legacyFix(b,0,10000), feature('Point',a,{role:'waypoint',order:0}),
+  ));
+  assert.deepEqual(ordered.features.map(f=>f.geometry.coordinates), [b,a,c,b]);
+  assert.throws(()=>readSurveyLayout(collection(legacyFix(a,0,200),legacyFix(b,1,100))),/time/);
+  assert.throws(()=>readSurveyLayout(collection(legacyFix(a,0,100),legacyFix(b,0,200))),/order/);
+});
+
+test('ambiguous role and metadata are rejected without interpreting measurements as designs', () => {
+  assert.throws(()=>readSurveyLayout(feature('Point',a,{role:'walked-fix',satnavRole:'waypoint'})),/Conflicting/);
+  assert.throws(()=>readSurveyLayout(feature('LineString',[a,b],{role:'walked-fix'})),/ROLE/);
+  assert.throws(()=>readSurveyLayout(feature('Point',a,{role:'unrecognised'})),/Unsupported/);
+  assert.throws(()=>readSurveyLayout(feature('Point',a,{role:'walked-fix',timestamp:100,timestampMs:200})),/Conflicting/);
+  assert.throws(()=>readSurveyLayout(feature('Point',a,{role:'walked-fix',accuracy:-1})),/metadata/);
+});
+
+test('read-only committed GIS SLD routes import without financial metadata', () => {
+  const geometry={type:'LineString',coordinates:[a,b]};
+  const snapshot={schema:'ventus.gis-route.v1',status:'available',committed:true,pins:[],route:{geometry},originalLengthKm:0.4};
+  const parsed = readSurveyLayout(snapshot);
+  assert.deepEqual(editableCoordinates(parsed.features[0]),[a,b]);
+  assert.equal(parsed.features[0].properties.originalLengthKm,undefined);
+  assert.throws(()=>readSurveyLayout({...snapshot,status:'editing'}),/UNAVAILABLE/);
+});
+
+test('cross-feature cap, geographic coordinates, ring and duplicate IDs are validated', () => {
+  const first=feature('Point',a), second=feature('Point',b);
+  const long=feature('LineString',Array.from({length:20000},()=>a));
+  assert.throws(()=>readSurveyLayout(collection(long,feature('LineString',[a,b]))),/20,000/);
+  assert.throws(()=>readSurveyLayout(collection({...first,id:1},{...second,id:1})),/Duplicate/);
+  assert.throws(()=>readSurveyLayout({...collection(first),crs:{properties:{name:'EPSG:27700'}}}),/WGS84/);
+  assert.throws(()=>readSurveyLayout(feature('Point',[40,91])),/WGS84/);
+  assert.throws(()=>readSurveyLayout(feature('Polygon',[[a,b,c,b]])),/CLOSED/);
+});
+
+test('V3 singleton order counts the preceding samples in retained track segments', () => {
+  const line = feature('LineString',[a,b],{satnavRole:'walked-track',role:'walked-track',timestampMs:[10,20],accuracyM:[3,4]});
+  const point = feature('Point', c, {satnavRole:'walked-fix',role:'walked-fix',timestamp:30,timestampMs:30,accuracy:2,accuracyM:2,order:2});
+  const result=readSurveyLayout(collection(line,point));
+  assert.equal(result.features[1].properties.order,2);
+  assert.deepEqual(result.features.map(editableCoordinates),[null,null]);
+  assert.deepEqual(readSurveyLayout(JSON.stringify(result)),result);
+  const successorFile=collection(line,{...point,properties:{...point.properties,order:0}});
+  assert.equal(readSurveyLayout(successorFile).features[1].properties.order,0);
+  assert.throws(()=>readSurveyLayout(collection(line,{...point,properties:{...point.properties,order:1}})),/order/);
+});
+
+test('a full field recording can be imported together with its independent design', () => {
+  const points=Array.from({length:20000},(_,i)=>[a[0]-i/100000000,a[1]]);
+  const pins=points.map((p,i)=>feature('Point',p,{role:'waypoint',order:i}));
+  const design=feature('LineString',points,{role:'planned-route'});
+  const trace=feature('LineString',points,{satnavRole:'walked-track'});
+  const combined=readSurveyLayout(collection(...pins,design,trace));
+  assert.equal(combined.features.length,20002);
+  assert.equal(editableCoordinates(combined.features.at(-1)),null);
+  assert.throws(()=>readSurveyLayout(collection(trace,legacyFix(a,0,45000))),/20,000/);
+});
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/survey/model.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB ed63511b44c96d6c460cec0c2480b09d0d0f6c5b
+UTF-8 BYTES 4630 | PHYSICAL LINES 131
+==============================================================================
+BEGIN FILE
+import { normaliseGeoJSON } from '../interchange/geojson.mjs';
+import { buildPerimeter } from '../perimeter/perimeter.mjs';
+import { createTrackRecorder } from '../track/recorder.mjs';
+
+const pointLimit = 20_000;
+const maxGapMs = 10_000;
+
+function feature(id, role, geometry, properties = {}) {
+  return { type: 'Feature', id, geometry, properties: { satnavRole: role, ...properties } };
+}
+
+function trackFeature(segment, index) {
+  const id = 'measured-' + (index + 1);
+  const coordinate = fix => [fix.longitude, fix.latitude];
+  if (segment.length === 1) {
+    const [fix] = segment;
+    return feature(id, 'walked-fix', { type: 'Point', coordinates: coordinate(fix) }, {
+      accuracyM: fix.accuracyM, timestampMs: fix.timestampMs,
+    });
+  }
+  return feature(id, 'walked-track', { type: 'LineString', coordinates: segment.map(coordinate) }, {
+    accuracyM: segment.map(fix => fix.accuracyM),
+    timestampMs: segment.map(fix => fix.timestampMs),
+  });
+}
+
+export function createFieldSurvey({ fixQuality, distanceKm }) {
+  let recorder = null;
+  let status = 'idle';
+  let pointCount = 0;
+  let distanceM = 0;
+  let previousFix = null;
+  let lastTimestamp = -Infinity;
+  const finishedSegments = [];
+  let perimeter = null;
+
+  function start() {
+    if (recorder || pointCount >= pointLimit) return false;
+    recorder = createTrackRecorder({ fixQuality, maxGapMs, maxPoints: pointLimit - pointCount });
+    recorder.start();
+    status = 'recording';
+    previousFix = null;
+    return true;
+  }
+
+  function pause() {
+    if (!recorder?.pause()) return false;
+    previousFix = null;
+    status = 'paused';
+    return true;
+  }
+
+  function resume() {
+    if (!recorder?.resume()) return false;
+    status = 'recording';
+    return true;
+  }
+
+  function stop() {
+    if (!recorder) return false;
+    recorder.stop();
+    finishedSegments.push(...recorder.snapshot().segments);
+    previousFix = null;
+    recorder = null;
+    status = 'stopped';
+    return true;
+  }
+
+  function ingest(fix, now = Date.now()) {
+    if (status !== 'recording') return false;
+    // A resumed watch may redeliver its last fix after the previous recording stopped.
+    if (Number.isFinite(fix?.timestampMs) && fix.timestampMs <= lastTimestamp && fixQuality(fix, now) === 'usable') return false;
+    const result = recorder.ingest(fix, now);
+    if (!result.accepted) {
+      if (result.reason !== 'nonmonotonic') previousFix = null;
+      return false;
+    }
+    if (previousFix && fix.timestampMs - previousFix.timestampMs <= maxGapMs) {
+      distanceM += distanceKm(previousFix.longitude, previousFix.latitude, fix.longitude, fix.latitude) * 1000;
+    }
+    previousFix = { longitude: fix.longitude, latitude: fix.latitude, timestampMs: fix.timestampMs };
+    lastTimestamp = fix.timestampMs;
+    pointCount++;
+    if (pointCount === pointLimit) stop();
+    return true;
+  }
+
+  function close(pins) {
+    const candidate = buildPerimeter(pins.map(pin => pin.coordinate), { distanceKm });
+    perimeter = candidate;
+    return perimeter;
+  }
+
+  function reopen() {
+    perimeter = null;
+  }
+
+  function measuredFeatures() {
+    const active = recorder ? recorder.snapshot().segments : [];
+    return finishedSegments.concat(active).map(trackFeature);
+  }
+
+  function mapData() {
+    const features = measuredFeatures();
+    if (perimeter) features.push(feature('boundary', 'perimeter', perimeter.polygon));
+    return { type: 'FeatureCollection', features };
+  }
+
+  function exportData(pins) {
+    const features = pins.map(pin => feature('pin-' + pin.id, 'waypoint', { type: 'Point', coordinates: pin.coordinate }));
+    if (pins.length >= 2) {
+      const line = perimeter?.plannedWalk ?? { type: 'LineString', coordinates: pins.map(pin => pin.coordinate) };
+      features.push(feature('design-line', 'planned-route', line));
+    }
+    features.push(...mapData().features);
+    // Each form has its own 20k capacity. A full recording can coexist with a full plan.
+    // The interchange adapter validates known roles. Its single-fix extension retains
+    // the measured role and recorder-validated metadata on genuinely isolated points.
+    const checked = features.map(f => f.properties.satnavRole === 'walked-fix' ? f : normaliseGeoJSON(f).features[0]);
+    return { type: 'FeatureCollection', features: checked };
+  }
+
+  return {
+    start, pause, resume, stop, ingest, close, reopen, mapData, exportData,
+    get status() { return status; },
+    get pointCount() { return pointCount; },
+    get distanceM() { return distanceM; },
+    get full() { return pointCount === pointLimit; },
+    get perimeter() { return perimeter; },
+  };
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/survey/model.test.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 5435ac930e49001b13c394e5db297bbf6eeafe20
+UTF-8 BYTES 4239 | PHYSICAL LINES 87
+==============================================================================
+BEGIN FILE
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { distanceKm } from '../vendor/9698781539e549deaa6ecaa4a2b34610c1f9fd29/vendor/grid-distance-maths/src/geodesy.mjs';
+import { fixQuality } from '../vendor/9698781539e549deaa6ecaa4a2b34610c1f9fd29/nav/compass.mjs';
+import { createFieldSurvey } from './model.mjs';
+
+const create = () => createFieldSurvey({ fixQuality, distanceKm });
+const fix = (longitude, timestampMs, accuracyM = 4) => ({ longitude, latitude: 51, timestampMs, accuracyM });
+const pins = [[0,51], [0.001,51], [0.001,51.001]].map((coordinate, id) => ({ id, coordinate }));
+const get = (data, role) => data.features.filter(f => f.properties.satnavRole === role);
+
+test('a planned boundary closes once, produces measured units and reopens without changing the design pins', () => {
+  const survey = create();
+  const polygon = survey.close(pins);
+  assert.equal(polygon.polygon.coordinates[0].length, 4);
+  assert.ok(polygon.perimeterM > 300 && polygon.perimeterM < 325);
+  assert.ok(polygon.areaM2 > 3800 && polygon.areaM2 < 4000);
+  assert.equal(polygon.exceedsFollowerSegmentLimit, false);
+  const data = survey.exportData(pins);
+  assert.equal(get(data, 'waypoint').length, 3);
+  assert.deepEqual(get(data, 'perimeter')[0].geometry.coordinates[0], get(data, 'planned-route')[0].geometry.coordinates);
+  survey.reopen();
+  const open = survey.exportData(pins);
+  assert.equal(get(open, 'perimeter').length, 0);
+  assert.equal(get(open, 'planned-route')[0].geometry.coordinates.length, 3);
+  assert.equal(survey.pointCount, 0);
+});
+
+test('paused, poor, lost, stale and interrupted recordings preserve every genuine segment and its metadata', () => {
+  const survey = create();
+  assert.equal(survey.ingest(fix(0,900), 900), false);
+  survey.start();
+  survey.ingest(fix(0,1000), 1000);
+  survey.ingest(fix(0.001,1500,7), 1500);
+  survey.pause();
+  assert.equal(survey.ingest(fix(0.002,2000), 2000), false);
+  survey.resume();
+  survey.ingest(fix(0.5,2500), 2500);
+  assert.equal(survey.ingest(fix(0.51,3000,31), 3000), false);
+  survey.ingest(fix(0.52,3500), 3500);
+  assert.equal(survey.ingest(null, 3700), false);
+  survey.ingest(fix(0.53,4000), 4000);
+  assert.equal(survey.ingest(fix(0.54,4500), 17000), false);
+  survey.ingest(fix(0.55,17500), 17500);
+  survey.stop();
+  assert.equal(survey.ingest(fix(0.56,18000), 18000), false);
+  survey.start();
+  assert.equal(survey.ingest(fix(0.55,17500), 18000), false);
+  survey.ingest(fix(0.57,18500), 18500);
+  survey.ingest(fix(0.58,30000), 30000);
+  survey.stop();
+  const data = survey.exportData([]);
+  assert.equal(survey.pointCount, 8);
+  assert.equal(get(data, 'walked-track').length, 1);
+  assert.equal(get(data, 'walked-fix').length, 6);
+  assert.deepEqual(get(data, 'walked-track')[0].properties.timestampMs, [1000, 1500]);
+  assert.deepEqual(get(data, 'walked-track')[0].properties.accuracyM, [4, 7]);
+  assert.equal(get(data, 'walked-fix')[0].properties.timestampMs, 2500);
+  assert.equal(get(data, 'walked-fix')[0].properties.accuracyM, 4);
+  assert.equal(survey.distanceM, distanceKm(0, 51, 0.001, 51) * 1000);
+  assert.equal(get(data, 'waypoint').length, 0);
+});
+
+test('invalid rings do not change pins and long boundary legs are identified', () => {
+  const survey = create();
+  assert.throws(() => survey.close(pins.slice(0, 2)), /INVALID_VERTEX_COUNT/);
+  assert.throws(() => survey.close([pins[0], pins[1], pins[0]]), /INVALID_VERTEX_COUNT/);
+  const long = survey.close([pins[0], pins[1], { id: 7, coordinate: [0.02, 51.01] }]);
+  assert.equal(long.exceedsFollowerSegmentLimit, true);
+});
+
+test('20,000 accepted fixes remain exportable with a plan and repeated starts keep the previous data', () => {
+  const survey = create();
+  for (let session = 0; session < 2; session++) {
+    survey.start();
+    for (let i = 0; i < 10_000; i++) {
+      const t = 1 + i + session * 10_000;
+      survey.ingest(fix(i / 1_000_000, t), t);
+    }
+    survey.stop();
+  }
+  assert.equal(survey.full, true);
+  assert.equal(survey.start(), false);
+  const data = survey.exportData(pins);
+  assert.deepEqual(get(data, 'walked-track').map(f => f.geometry.coordinates.length), [10_000, 10_000]);
+  assert.equal(get(data, 'waypoint').length, 3);
+});
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/track/recorder.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB e276d7ee32243b731eb4db1cdaf2f720da4c9dbc
+UTF-8 BYTES 2197 | PHYSICAL LINES 26
+==============================================================================
+BEGIN FILE
+// Session-only measured GPS recorder; inject pinned compass.fixQuality.
+// No browser GPS watch, storage, upload, interpolation or access inference.
+// Pause, rejected quality and signal gaps create separate segments.
+export function createTrackRecorder({fixQuality,maxGapMs=10000,maxPoints=20000}={}){
+  if(typeof fixQuality!=="function"||!Number.isFinite(maxGapMs)||maxGapMs<=0||!Number.isSafeInteger(maxPoints)||maxPoints<1)throw new TypeError("INVALID_TRACK_CONFIG");
+  let status="idle",segments=[],count=0,lastTimestamp=null,split=true,rejected=0;
+  const snapshot=()=>({schema:"ventus.satnav-track.v1",status,pointCount:count,rejected,segments:segments.map(s=>s.map(p=>({...p}))),kind:"measured_gps",accessStatus:"unverified"});
+  function start(){if(status!=="idle")return false;status="recording";return true;}
+  function pause(){if(status!=="recording")return false;status="paused";split=true;return true;}
+  function resume(){if(status!=="paused")return false;status="recording";split=true;return true;}
+  function stop(){if(!["recording","paused"].includes(status))return false;status="stopped";return true;}
+  function ingest(fix,now=Date.now()){
+    if(status!=="recording")return {accepted:false,reason:status};
+    if(count>=maxPoints){stop();return {accepted:false,reason:"capacity"};}
+    const quality=fixQuality(fix,now);
+    if(quality!=="usable"){rejected++;split=true;return {accepted:false,reason:quality};}
+    const {longitude,latitude,accuracyM,timestampMs}=fix;
+    if(![longitude,latitude,accuracyM,timestampMs,now].every(Number.isFinite)||Math.abs(longitude)>180||Math.abs(latitude)>90||accuracyM<0||timestampMs>now){rejected++;split=true;return {accepted:false,reason:"invalid"};}
+    if(lastTimestamp!==null&&timestampMs<=lastTimestamp){rejected++;return {accepted:false,reason:"nonmonotonic"};}
+    if(split||lastTimestamp===null||timestampMs-lastTimestamp>maxGapMs)segments.push([]);
+    segments[segments.length-1].push({longitude,latitude,accuracyM,timestampMs});count++;lastTimestamp=timestampMs;split=false;
+    if(count===maxPoints)stop();
+    return {accepted:true,reason:"usable"};
+  }
+  return Object.freeze({start,pause,resume,stop,ingest,snapshot});
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/track/recorder.test.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 4a74bfbea5297893f4e580ac05ec03ecd9142ab9
+UTF-8 BYTES 2879 | PHYSICAL LINES 21
+==============================================================================
+BEGIN FILE
+import assert from 'node:assert/strict';
+import {createTrackRecorder} from './recorder.mjs';
+function runTests(createTrackRecorder,assert){
+  const fixQuality=(f,n)=>!f?"missing":!Number.isFinite(f.longitude)?"invalid":n-f.timestampMs<0||n-f.timestampMs>10000?"stale":f.accuracyM>30?"poor":"usable";
+  const fix=(t,accuracyM=5,longitude=-0.3)=>({longitude,latitude:51.5,accuracyM,timestampMs:t});
+  const tests=[
+    ["explicit opt-in",()=>{const r=createTrackRecorder({fixQuality});assert(!r.ingest(fix(1),1).accepted);assert(r.start());assert(r.ingest(fix(2),2).accepted);assert(r.snapshot().pointCount===1)}],
+    ["pause/resume gap",()=>{const r=createTrackRecorder({fixQuality});r.start();r.ingest(fix(1),1);r.pause();assert(!r.ingest(fix(2),2).accepted);r.resume();r.ingest(fix(3),3);assert(r.snapshot().segments.length===2)}],
+    ["poor and stale fixes split",()=>{const r=createTrackRecorder({fixQuality});r.start();r.ingest(fix(1),1);assert(r.ingest(fix(2,31),2).reason==="poor");assert(r.ingest(fix(3),20000).reason==="stale");r.ingest(fix(4),4);assert(r.snapshot().segments.length===2);assert(r.snapshot().rejected===2)}],
+    ["missing and invalid fixes",()=>{const r=createTrackRecorder({fixQuality});r.start();assert(!r.ingest(null,1).accepted);assert(!r.ingest(fix(2,5,181),2).accepted);assert(r.snapshot().pointCount===0)}],
+    ["signal gap",()=>{const r=createTrackRecorder({fixQuality});r.start();r.ingest(fix(1),1);r.ingest(fix(10002),10002);assert(r.snapshot().segments.length===2)}],
+    ["duplicate or out-of-order",()=>{const r=createTrackRecorder({fixQuality});r.start();r.ingest(fix(2),2);assert(!r.ingest(fix(2),2).accepted);assert(!r.ingest(fix(1),2).accepted);assert(r.snapshot().pointCount===1)}],
+    ["stop rejects later callbacks",()=>{const r=createTrackRecorder({fixQuality});r.start();r.ingest(fix(1),1);r.stop();assert(!r.ingest(fix(2),2).accepted);assert(!r.resume());assert(!r.start());assert(r.snapshot().status==="stopped")}],
+    ["immutable snapshot boundary and exact measured coordinates",()=>{const r=createTrackRecorder({fixQuality});r.start();const f=fix(1);r.ingest(f,1);f.longitude=0;const s=r.snapshot();s.segments[0][0].longitude=1;assert(r.snapshot().segments[0][0].longitude===-0.3)}],
+    ["capacity bound",()=>{const r=createTrackRecorder({fixQuality,maxPoints:2});r.start();r.ingest(fix(1),1);r.ingest(fix(2),2);assert(r.snapshot().status==="stopped");assert(!r.ingest(fix(3),3).accepted);assert(r.snapshot().pointCount===2)}],
+    ["independent recorder sessions",()=>{const a=createTrackRecorder({fixQuality}),b=createTrackRecorder({fixQuality});a.start();a.ingest(fix(1),1);assert(b.snapshot().pointCount===0)}]
+  ];
+  for(const [name,test] of tests){try{test()}catch(e){throw Error(name+": "+e.message)}}
+  return tests.map(([name])=>name);
+}
+console.log(runTests(createTrackRecorder,assert).length+' tests passed');
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/walk/council/bristol-footpaths.geojson
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 3dec80aad6a1700ff4037f4ce63423ee1bb50c27
+UTF-8 BYTES 6711 | PHYSICAL LINES 17
+==============================================================================
+BEGIN FILE
+{
+  "type": "FeatureCollection",
+  "source": {"publisher": "Bristol City Council", "title": "Public Rights of Way", "url": "https://maps2.bristol.gov.uk/server2/rest/services/ext/ll_transport/MapServer/0", "catalogue": "https://www.arcgis.com/home/item.html?id=3716eccf257a423f939a2bf6da435c5c", "licence": "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/", "attribution": "Contains public sector information from Bristol City Council licensed under the Open Government Licence v3.0.", "retrieved": "2026-11-28", "coverage": "Mapped footpaths BCC/21, BCC/25 and BCC/38 only.", "access": "Interpretation of the definitive map. Check current signs and restrictions."},
+  "features": [
+    {"type":"Feature","properties":{"OBJECTID":12,"ROUTE_CODE":"BCC/21/10","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.641188466818998,51.504433258429295],[-2.6411781232099023,51.50448347320516],[-2.6411284751360724,51.504526532318295],[-2.6406655697522496,51.50483459986295],[-2.640220399184322,51.50512872623702],[-2.640089322887174,51.50524450172294],[-2.640015091932883,51.5053306619106],[-2.639708403583157,51.50560587120081],[-2.6394770711844555,51.50573945171432]]}},
+    {"type":"Feature","properties":{"OBJECTID":395,"ROUTE_CODE":"BCC/21/20","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6394770711844555,51.50573945171432],[-2.6394457030412277,51.50574762432487],[-2.63949793484709,51.505897723723635],[-2.6395070537389205,51.50602324973656],[-2.639483649344383,51.50609106469569],[-2.6394154529918885,51.50616730425597],[-2.6392549579253246,51.50629492509441],[-2.6390074815300326,51.50639578272753],[-2.638478298359276,51.5065967861799],[-2.6384686070286056,51.50661733297864]]}},
+    {"type":"Feature","properties":{"OBJECTID":56,"ROUTE_CODE":"BCC/21/30","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6384686070286056,51.50661733297864],[-2.6381239557201743,51.506940297016996],[-2.6375155471605423,51.50746721940851],[-2.637056662159784,51.50788042206609],[-2.636690379759264,51.508204128039125],[-2.636548222791211,51.50834467998275],[-2.6363139029380283,51.50845310229315]]}},
+    {"type":"Feature","properties":{"OBJECTID":15,"ROUTE_CODE":"BCC/25/10","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.636156181257682,51.49775509831462],[-2.635776042101075,51.49798224525855],[-2.635434865275756,51.497987242078885],[-2.634930385857695,51.49800202240378],[-2.6337081087871708,51.4985831210533],[-2.632933270892353,51.49901095698778],[-2.6323336571372007,51.49927783725461]]}},
+    {"type":"Feature","properties":{"OBJECTID":566,"ROUTE_CODE":"BCC/25/20","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6323336571372007,51.49927783725461],[-2.6302423061633933,51.50085353716515]]}},
+    {"type":"Feature","properties":{"OBJECTID":755,"ROUTE_CODE":"BCC/25/30","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6292316732856467,51.50513250384245],[-2.629339681137149,51.5048055344382],[-2.629988546630913,51.502448377221796],[-2.629964601974119,51.50240904414536],[-2.6300012217926976,51.50233360949621],[-2.629991562224129,51.50228772689843],[-2.629973277995483,51.50221070004321],[-2.629959452949162,51.50203486014113],[-2.629976384612988,51.502004835189155],[-2.629973196177104,51.50198894288129],[-2.629959557894617,51.50196474567692],[-2.629960866460543,51.5018353872555],[-2.6299697782920997,51.50177511395041],[-2.629978341842476,51.501741358612556],[-2.629988969048595,51.5017193677558],[-2.630054163564834,51.501691960848866],[-2.6301096918467017,51.50166136999915],[-2.630112825618985,51.50157829478992],[-2.630108203605455,51.50155324104692],[-2.6301185038350785,51.50153340878379],[-2.6301204387050032,51.50144108208241],[-2.6301316439600595,51.50141792032773],[-2.6301417790576367,51.50138622459076],[-2.630134061370263,51.501352018339915],[-2.6301355733662852,51.501315065035705],[-2.6301507183454222,51.50126752173834],[-2.630151485077492,51.50116792039524],[-2.6302294373760313,51.500997339723355],[-2.6302423061633933,51.50085353716515]]}},
+    {"type":"Feature","properties":{"OBJECTID":282,"ROUTE_CODE":"BCC/25/40","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6292316732856467,51.50513250384245],[-2.6291026692947805,51.505193871949544]]}},
+    {"type":"Feature","properties":{"OBJECTID":659,"ROUTE_CODE":"BCC/25/50","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6291026692947805,51.505193871949544],[-2.6291797429773704,51.50523507704458],[-2.6292385963332316,51.505264425572136],[-2.6295685670748066,51.5054334448858],[-2.629693916028826,51.50550360517923],[-2.629739967340933,51.50553499920034],[-2.6297971252050285,51.505562018746616],[-2.6299965781961867,51.505742345378046],[-2.630087490243455,51.5058481068013],[-2.630132218364133,51.50590422779224],[-2.6301704883908408,51.50593997714214],[-2.6303964312747987,51.5060940032168],[-2.630433027128686,51.506077086735424],[-2.6305149343660648,51.5060983093481],[-2.6305979758379645,51.5062015961694],[-2.6307241497382727,51.50619345700612],[-2.6308273856175624,51.50619335139275],[-2.630894533955805,51.50621240635399],[-2.6309429735927994,51.50626185557047],[-2.630975946755789,51.50634419588465],[-2.6310167211828768,51.50642343933974],[-2.63103365669168,51.506488607762485],[-2.6310286241032648,51.5065544338663],[-2.6310257267116928,51.5066114401362]]}},
+    {"type":"Feature","properties":{"OBJECTID":24,"ROUTE_CODE":"BCC/38/10","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6323336571372007,51.49927783725461],[-2.6328240181184954,51.49879814640668]]}},
+    {"type":"Feature","properties":{"OBJECTID":272,"ROUTE_CODE":"BCC/38/20","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6328240181184954,51.49879814640668],[-2.632920545507849,51.498666207138385],[-2.632999771704266,51.49819349890098]]}},
+    {"type":"Feature","properties":{"OBJECTID":333,"ROUTE_CODE":"BCC/38/30","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.632999771704266,51.49819349890098],[-2.633061231111645,51.49802525200288],[-2.633066690177311,51.497913310172784],[-2.633072506286733,51.497801275373526],[-2.633077092400734,51.49761760580512],[-2.6330896070356675,51.49748315259273],[-2.633095745785597,51.497420376324996],[-2.6330017535031653,51.49729728560492],[-2.632984781844306,51.497272567227434],[-2.632947691059253,51.497089750852425],[-2.6329260018164176,51.497067395731236],[-2.6327027438760746,51.49701044174621],[-2.632589232423965,51.49698750287385],[-2.63255877985044,51.496975621792494],[-2.632538814212699,51.49695757213073],[-2.6324914640324737,51.49687467911798],[-2.6324508825965087,51.49649933828012]]}}
+  ]
+}
+
+END FILE
