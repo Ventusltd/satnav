@@ -3493,3 +3493,1340 @@ write(route+'index.html',loader);write(route+'current.json',rerootForPreview(JSO
 console.log('Candidate /atlas/v/satnav-native-m1/; handoff SHA256 '+hash(source));
 
 END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/compact-browser.py
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB f8738d5fd48746d77d5eddd9de7665fd56f6772e
+UTF-8 BYTES 7919 | PHYSICAL LINES 170
+==============================================================================
+BEGIN FILE
+"""Compact SatNav acceptance against the real GridAtlas composer."""
+
+import math
+import os
+import re
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+SITE = os.environ.get(
+    'LINE_TEST_URL', 'http://127.0.0.1:8873/atlas/v/satnav-compact-202611281237/'
+)
+P1 = 'https://ventusltd.github.io/satnav/preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29/nav/'
+SOURCE = 'gridatlas-satnav-compact'
+SECTION = 'selected-section'
+MEASURED = 'measured-gps'
+RING = 'gps-accuracy'
+NEAREST = 'nearest-on-section'
+
+GPS_SPY = """(() => {
+  let nextId = 0;
+  const watches = new Map();
+  const records = { starts: [], stops: [] };
+  Object.defineProperty(navigator, 'geolocation', {
+    configurable: true,
+    value: {
+      watchPosition(success, error) {
+        const id = ++nextId;
+        watches.set(id, { success, error });
+        records.starts.push(id);
+        return id;
+      },
+      clearWatch(id) {
+        records.stops.push(id);
+        watches.delete(id);
+      },
+    },
+  });
+  window.__lineGpsTest = {
+    records,
+    deny() { for (const { error } of [...watches.values()]) error({code:1}); },
+    emit(coordinates, accuracy, age = 0) {
+      const coords = { longitude: coordinates[0], latitude: coordinates[1], accuracy };
+      const result = { coords, timestamp: Date.now() - age };
+      for (const { success } of watches.values()) success(result);
+    },
+  };
+})()"""
+
+
+def surface_distance(first, second):
+    lon1, lat1 = map(math.radians, first)
+    lon2, lat2 = map(math.radians, second)
+    a = math.sin((lat2 - lat1) / 2) ** 2
+    b = math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 6_371_000 * 2 * math.asin(min(1, math.sqrt(a + b)))
+
+
+def leg_point(start, end, fraction, offset):
+    lon, lat = [a + (b - a) * fraction for a, b in zip(start, end)]
+    x_scale = 111_195 * math.cos(math.radians(lat))
+    y_scale = 111_195
+    east = (end[0] - start[0]) * x_scale
+    north = (end[1] - start[1]) * y_scale
+    norm = math.hypot(east, north)
+    return [lon + offset * north / (norm * x_scale), lat - offset * east / (norm * y_scale)]
+
+
+def map_canvas_tap(page, excluded=None):
+    target = page.wait_for_function("""excluded => {
+      const map = window.__GRIDATLAS_V9_MAP__;
+      if (map.isMoving()) return null;
+      const canvas = map.getCanvas();
+      const rect = canvas.getBoundingClientRect();
+      for (const fraction of [.83, .74, .65, .54, .44]) {
+        const y = Math.round(rect.top + rect.height * fraction);
+        for (const side of [.24, .7, .42, .57]) {
+          const x = Math.round(rect.left + rect.width * side);
+          if (excluded && Math.hypot(x - excluded.x, y - excluded.y) < 90) continue;
+          if (document.elementFromPoint(x, y) !== canvas) continue;
+          return {x, y, coordinates: map.unproject([x - rect.left, y - rect.top]).toArray()};
+        }
+      }
+      return null;
+    }""", arg=excluded, timeout=15000).json_value()
+    page.touchscreen.tap(target['x'], target['y'])
+    return target
+
+
+def overlay_roles(page, required, absent=()):
+    data = page.wait_for_function("""({source, required, absent}) => {
+      const data = window.__GRIDATLAS_V9_MAP__?.getSource(source)?.serialize()?.data;
+      if (!Array.isArray(data?.features)) return null;
+      const found = Object.fromEntries(data.features.map(feature => [feature.properties.role, feature]));
+      return required.every(role => found[role]) && absent.every(role => !found[role]) ? found : null;
+    }""", arg={'source': SOURCE, 'required': required, 'absent': absent}, timeout=15000)
+    return data.json_value()
+
+
+def check_browser(browser, label, width, height):
+    context = browser.new_context(viewport={'width': width, 'height': height},
+                                  is_mobile=True, has_touch=True)
+    context.add_init_script(GPS_SPY)
+    page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(SITE, wait_until='domcontentloaded')
+    page.wait_for_function("window.__GRIDATLAS_V9_MAP__?.getLayer('l-sat')", timeout=45000)
+    expect(page.locator('#satnav-from')).to_be_enabled(timeout=45000)
+    expect(page.locator('#satnav-to')).to_be_enabled()
+    assert page.evaluate('window.__lineGpsTest.records.starts') == []
+    canvas = page.locator('#map canvas.maplibregl-canvas').first.bounding_box()
+    assert canvas and canvas['width'] * canvas['height'] >= width * height * .85, canvas
+    page.evaluate("window.__GRIDATLAS_V9_MAP__.jumpTo({center: [-1.5, 51.5], zoom: 16})")
+    page.locator('#satnav-to').tap()
+    second = map_canvas_tap(page)
+    page.locator('#satnav-from').tap()
+    first = map_canvas_tap(page, second)
+    found = overlay_roles(page, ['start-point', 'destination-point', SECTION])
+    start = found['start-point']['geometry']['coordinates']
+    end = found['destination-point']['geometry']['coordinates']
+    assert surface_distance(start, first['coordinates']) < 2
+    assert surface_distance(end, second['coordinates']) < 2
+    # GPS denial must not erase either manual endpoint.
+    page.locator('#satnav-location').tap()
+    page.evaluate('window.__lineGpsTest.deny()')
+    found = overlay_roles(page, ['start-point', 'destination-point'])
+    assert found['start-point']['geometry']['coordinates'] == start
+    assert found['destination-point']['geometry']['coordinates'] == end
+    page.locator('#satnav-location').tap()
+    page.evaluate('at => window.__lineGpsTest.emit(at, 8)', start)
+    found = overlay_roles(page, [MEASURED, RING, 'start-point', 'destination-point'])
+    assert found[MEASURED]['geometry']['coordinates'] == start
+    assert found['destination-point']['geometry']['coordinates'] == end
+    page.locator('#satnav-from').tap()
+    map_canvas_tap(page, second)
+    found = overlay_roles(page, ['start-point', 'destination-point', MEASURED])
+    revised = found['start-point']['geometry']['coordinates']
+    assert found['destination-point']['geometry']['coordinates'] == end
+    page.locator('#satnav-to').tap()
+    map_canvas_tap(page, first)
+    found = overlay_roles(page, ['start-point', 'destination-point', MEASURED])
+    assert found['start-point']['geometry']['coordinates'] == revised
+    assert page.evaluate('window.__lineGpsTest.records.starts') == [1, 2]
+    assert page.evaluate('window.__lineGpsTest.records.stops') == [1]
+    next_fix = [start[0] + .0001, start[1]]
+    page.evaluate('at => window.__lineGpsTest.emit(at, 8)', next_fix)
+    page.wait_for_function("(at) => window.__GRIDATLAS_V9_MAP__.getSource('gridatlas-satnav-compact').serialize().data.features.some(f => f.properties.role === 'measured-gps' && JSON.stringify(f.geometry.coordinates) === JSON.stringify(at))", arg=next_fix)
+    page.evaluate('at => window.__lineGpsTest.emit(at, 75)', next_fix)
+    overlay_roles(page, [MEASURED, RING])
+    page.evaluate('at => window.__lineGpsTest.emit(at, 8, 12000)', next_fix)
+    overlay_roles(page, ['start-point', 'destination-point'], absent=[MEASURED, RING])
+    page.locator('#satnav-stop').tap()
+    assert page.evaluate('window.__lineGpsTest.records.stops') == [1, 2]
+    assert not errors, errors
+    print(f'{label} {width}x{height}: real taps, full map, opt-in/denial, endpoint replacement, GPS and Stop passed', flush=True)
+    context.close()
+
+
+if __name__ == '__main__':
+    with sync_playwright() as playwright:
+        for engine in os.environ.get('LINE_TEST_BROWSERS', 'chromium,webkit').split(','):
+            options = {'args': ['--enable-webgl', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']} if engine == 'chromium' else {}
+            browser = getattr(playwright, engine).launch(**options)
+            try:
+                for width, height in [(390, 664), (664, 390)]:
+                    check_browser(browser, engine, width, height)
+            finally:
+                browser.close()
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/compass-browser.py
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB b0f93632e7ff4fd00ffc2efb7d6a0841a479b6a4
+UTF-8 BYTES 10452 | PHYSICAL LINES 206
+==============================================================================
+BEGIN FILE
+"""Touch-test the real GridAtlas compass page, using simulated heading and GPS samples."""
+
+import importlib.util
+import math
+import os
+from pathlib import Path
+import re
+
+from playwright.sync_api import expect, sync_playwright
+
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location('satnav_compact_browser', HERE / 'compact-browser.py')
+compact = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(compact)
+
+SITE = os.environ.get('LINE_TEST_URL', 'http://127.0.0.1:8873/atlas/v/satnav-compass-202611281255/')
+SENSOR = """(() => {
+  let answer = 'granted';
+  let resolvePending;
+  const requests = [];
+  const Orientation = window.DeviceOrientationEvent || class extends Event {};
+  if (!window.DeviceOrientationEvent) {
+    Object.defineProperty(window, 'DeviceOrientationEvent', {configurable: true, value: Orientation});
+  }
+  Object.defineProperty(Orientation, 'requestPermission', {
+    configurable: true,
+    value(absolute) {
+      requests.push(absolute);
+      return answer === 'pending' ? new Promise(resolve => { resolvePending = resolve; }) : Promise.resolve(answer);
+    },
+  });
+  window.__fieldSensorTest = {
+    requests,
+    isolate() {
+      for (const type of ['deviceorientation', 'deviceorientationabsolute']) {
+        window.addEventListener(type, event => { if (event.isTrusted) event.stopImmediatePropagation(); }, true);
+      }
+    },
+    permission(value) { answer = value; },
+    release() { resolvePending('granted'); },
+    sample(type, properties) {
+      const event = new Event(type);
+      for (const [key, value] of Object.entries(properties)) {
+        Object.defineProperty(event, key, {value});
+      }
+      window.dispatchEvent(event);
+    },
+  };
+})()"""
+
+
+def initial_bearing(from_point, to_point):
+    lon1, lat1, lon2, lat2 = map(math.radians, [*from_point, *to_point])
+    delta = lon2 - lon1
+    east = math.sin(delta) * math.cos(lat2)
+    north = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(delta)
+    return math.degrees(math.atan2(east, north)) % 360
+
+
+def expect_true_bearing(reading, origin_label, start, end):
+    degree = round(initial_bearing(start, end))
+    # The real geodesy module and the map tap projection can round at a degree boundary.
+    values = '|'.join(f'{(degree + offset) % 360:03d}' for offset in (-1, 0, 1))
+    expect(reading).to_have_text(re.compile(rf'{origin_label} to TO (?:{values})° true'))
+
+
+def check_notice(page):
+    notice = page.locator('#field-land-access')
+    summary = notice.locator('summary')
+    expect(summary).to_be_visible()
+    expect(notice.locator('p')).to_be_hidden()
+    summary.tap()
+    expect(notice.locator('p')).to_contain_text(re.compile(r'access.*permission.*restrictions.*work safely', re.I))
+    summary.tap()
+    # The reusable cartridge must defer to a successor map that already supplies its own notice.
+    page.evaluate("""() => {
+      const sibling = document.createElement('details');
+      sibling.id = 'satnav-access';
+      sibling.innerHTML = '<summary>Check access before entry</summary>';
+      document.body.append(sibling);
+    }""")
+    expect(notice).to_be_hidden()
+    expect(page.locator('#satnav-access summary')).to_be_visible()
+    page.locator('#satnav-access').evaluate('element => element.remove()')
+    expect(summary).to_be_visible()
+
+
+def sample(page, event_type, **properties):
+    page.evaluate('([type, properties]) => window.__fieldSensorTest.sample(type, properties)',
+                  [event_type, properties])
+
+
+def check_heading(page):
+    # The composer replaces the document and clears listeners installed on the loader.
+    page.evaluate("window.__fieldSensorTest.isolate()")
+    toggle = page.locator('#field-compass-toggle')
+    reading = page.locator('#field-compass-reading')
+    angle = page.evaluate('screen.orientation?.angle ?? window.orientation ?? 0')
+    assert page.evaluate('window.__fieldSensorTest.requests') == []
+    page.evaluate("window.__fieldSensorTest.permission('denied')")
+    toggle.tap()
+    expect(reading).to_contain_text(re.compile('permission denied', re.I))
+    expect(toggle).to_have_attribute('aria-pressed', 'false')
+    page.evaluate("window.__fieldSensorTest.permission('granted')")
+    toggle.tap()
+    expect(toggle).to_have_attribute('aria-pressed', 'true')
+    assert page.evaluate('window.__fieldSensorTest.requests') == [True, True]
+    before = reading.inner_text()
+    sample(page, 'deviceorientation', alpha=37, beta=0, gamma=0, absolute=False)
+    expect(reading).to_have_text(before)
+    sample(page, 'deviceorientation', webkitCompassHeading=134, webkitCompassAccuracy=4, beta=0, gamma=0)
+    expect(reading).to_have_text(f'Heading {(134 + angle) % 360:03d}° magnetic')
+    sample(page, 'deviceorientation', webkitCompassHeading=57, webkitCompassAccuracy=-1, beta=0, gamma=0)
+    expect(reading).to_contain_text(re.compile('unavailable', re.I))
+    sample(page, 'deviceorientationabsolute', alpha=270, beta=0, gamma=0, absolute=True)
+    expect(reading).to_have_text(f'Heading {(90 + angle) % 360:03d}° sensor')
+    assert page.evaluate('window.__lineGpsTest.records.starts') == []
+
+
+def check_viewport(browser, label, width, height):
+    with browser.new_context(viewport={'width': width, 'height': height}, is_mobile=True, has_touch=True) as context:
+        context.add_init_script(compact.GPS_SPY)
+        context.add_init_script(SENSOR)
+        page = context.new_page()
+        # Heading expiry and Stop must use the same timer implementation.
+        page.clock.install()
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(SITE, wait_until='domcontentloaded')
+        page.wait_for_function("window.__GRIDATLAS_V9_MAP__?.getLayer('l-sat')", timeout=90000)
+        expect(page.locator('#satnav-from')).to_be_enabled(timeout=30000)
+        expect(page.locator('#field-compass-toggle')).to_be_visible()
+        canvas = page.locator('#map canvas.maplibregl-canvas').first.bounding_box()
+        assert canvas and canvas['width'] * canvas['height'] >= width * height * .85, canvas
+        check_notice(page)
+        check_heading(page)
+
+        page.evaluate("window.__GRIDATLAS_V9_MAP__.jumpTo({center: [-1.5, 51.5], zoom: 16})")
+        page.locator('#satnav-to').tap()
+        to_tap = compact.map_canvas_tap(page)
+        page.locator('#satnav-from').tap()
+        from_tap = compact.map_canvas_tap(page, to_tap)
+        overlay = compact.overlay_roles(page, ['start-point', 'destination-point', compact.SECTION])
+        start = overlay['start-point']['geometry']['coordinates']
+        end = overlay['destination-point']['geometry']['coordinates']
+        assert compact.surface_distance(start, from_tap['coordinates']) < 2
+        assert compact.surface_distance(end, to_tap['coordinates']) < 2
+        bearing = page.locator('#field-target-bearing')
+        expect_true_bearing(bearing, 'FROM', start, end)
+
+        page.locator('#satnav-location').tap()
+        page.evaluate('window.__lineGpsTest.deny()')
+        overlay = compact.overlay_roles(page, ['start-point', 'destination-point'])
+        assert overlay['start-point']['geometry']['coordinates'] == start
+        assert overlay['destination-point']['geometry']['coordinates'] == end
+        page.locator('#satnav-location').tap()
+        page.evaluate('at => window.__lineGpsTest.emit(at, 8)', start)
+        compact.overlay_roles(page, [compact.MEASURED, compact.RING])
+        # Deliberately move away from the line so the live bearing differs from the planned bearing.
+        moved = compact.leg_point(start, end, .5, 50)
+        page.evaluate('at => window.__lineGpsTest.emit(at, 8)', moved)
+        expect_true_bearing(bearing, 'GPS', moved, end)
+        page.evaluate('at => window.__lineGpsTest.emit(at, 75)', moved)
+        expect(bearing).to_contain_text(re.compile('accurate GPS fix', re.I))
+        page.evaluate('at => window.__lineGpsTest.emit(at, 8)', end)
+        expect(bearing).to_contain_text(re.compile('within GPS accuracy', re.I))
+        # A fresh heading has its own expiry, independent of the existing GPS watch.
+        reading = page.locator('#field-compass-reading')
+        sample(page, 'deviceorientation', webkitCompassHeading=15, webkitCompassAccuracy=3)
+        expect(reading).to_contain_text('magnetic')
+        page.clock.fast_forward(10001)
+        expect(reading).to_have_text('Waiting for a fresh heading')
+        assert page.evaluate('window.__lineGpsTest.records') == {'starts': [1, 2], 'stops': [1]}
+        page.locator('#satnav-stop').tap()
+        expect(page.locator('#field-compass-toggle')).to_have_attribute('aria-pressed', 'false')
+        sample(page, 'deviceorientation', webkitCompassHeading=247, webkitCompassAccuracy=2)
+        expect(reading).to_have_text('')
+        assert page.evaluate('window.__lineGpsTest.records.stops') == [1, 2]
+        compact.overlay_roles(page, ['start-point', 'destination-point'], absent=[compact.MEASURED, compact.RING])
+        # The same cartridge subscribes to the successor panel's non-bubbling Stop.
+        page.evaluate("window.__fieldSensorTest.permission('pending')")
+        page.locator('#field-compass-toggle').tap()
+        page.evaluate("""() => {
+          document.querySelector('#satnav-compact').dispatchEvent(new Event('satnav:stop'));
+          window.__fieldSensorTest.release();
+        }""")
+        expect(page.locator('#field-compass-toggle')).to_have_attribute('aria-pressed', 'false')
+        sample(page, 'deviceorientation', webkitCompassHeading=247, webkitCompassAccuracy=2)
+        expect(reading).to_have_text('')
+        assert not errors, errors
+        print(f'{label} {width}x{height}: real map taps, access notice, opt-in heading, bearing, accuracy and Stop passed', flush=True)
+
+
+if __name__ == '__main__':
+    with sync_playwright() as playwright:
+        for engine in os.environ.get('LINE_TEST_BROWSERS', 'chromium,webkit').split(','):
+            engine = engine.strip()
+            options = {'args': ['--enable-webgl', '--use-gl=angle', '--use-angle=swiftshader',
+                                '--enable-unsafe-swiftshader']} if engine == 'chromium' else {}
+            browser = getattr(playwright, engine).launch(**options)
+            try:
+                for size in [(390, 664), (664, 390)]:
+                    check_viewport(browser, engine, *size)
+            finally:
+                browser.close()
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/field-reliability/offline-plan.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 47497dbdc4416d4b90905372f466f72da3164a74
+UTF-8 BYTES 9954 | PHYSICAL LINES 179
+==============================================================================
+BEGIN FILE
+// SPDX-License-Identifier: Apache-2.0
+// Saves the planned pins on this device only, after the user presses Save.
+const cacheName = 'ventus-satnav-offline-plans-v1';
+
+function fieldPlan(pins, maths) {
+  if (!Array.isArray(pins) || pins.length < 2 || pins.length > 20000) {
+    throw new Error('Choose between 2 and 20,000 plan pins before saving.');
+  }
+  const coordinates = pins.map(pin => {
+    const at = pin?.coordinate ?? pin;
+    if (!Array.isArray(at) || at.length !== 2 || !at.every(Number.isFinite)
+        || Math.abs(at[0]) > 180 || Math.abs(at[1]) > 90) {
+      throw new Error('A plan pin has invalid coordinates.');
+    }
+    return [at[0], at[1]];
+  });
+  let totalM = 0;
+  const legs = coordinates.slice(1).map((to, i) => {
+    const from = coordinates[i];
+    const metres = maths.distanceKm(...from, ...to) * 1000;
+    const bearing = metres > 0 ? maths.initialBearingDeg(...from, ...to) : null;
+    if (!Number.isFinite(metres) || metres < 0 || (bearing !== null && !Number.isFinite(bearing))) {
+      throw new Error('Unable to measure the selected plan.');
+    }
+    totalM += metres;
+    return [Math.round(metres), bearing === null ? null : (Math.round(bearing) + 360) % 360];
+  });
+  return {coordinates, legs, totalM: Math.round(totalM), savedAt: new Date().toISOString()};
+}
+
+// This function is embedded in the saved HTML so it can run without a network or dependencies.
+function displayPlan() {
+  const plan = JSON.parse(document.getElementById('saved-plan').textContent);
+  const points = plan.coordinates;
+  const byId = id => document.getElementById(id);
+  const formatDistance = m => m < 1000 ? m + ' m' : (m / 1000).toLocaleString('en-GB', {maximumFractionDigits: 2}) + ' km';
+  const scope = new URL('./', location.href);
+  const previous = byId('previous'), next = byId('next');
+  let index = 0;
+  let x = points[0][0];
+  const projected = points.map(([lng, lat], i) => {
+    if (i) x += ((lng - points[i - 1][0] + 540) % 360) - 180;
+    return [x, lat];
+  });
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [lng, lat] of projected) {
+    minX = Math.min(minX, lng); maxX = Math.max(maxX, lng);
+    minY = Math.min(minY, lat); maxY = Math.max(maxY, lat);
+  }
+  const cos = Math.max(0.000001, Math.cos((minY + maxY) * Math.PI / 360));
+  const scaleX = (maxX - minX) * cos;
+  const scaleY = maxY - minY;
+  const scale = Math.min(scaleX ? 284 / scaleX : Infinity, scaleY ? 150 / scaleY : Infinity);
+  const factor = Number.isFinite(scale) ? scale : 1;
+  const chart = projected.map(([lng, lat]) => [
+    +(160 + (lng - (minX + maxX) / 2) * cos * factor).toFixed(2),
+    +(90 - (lat - (minY + maxY) / 2) * factor).toFixed(2),
+  ]);
+  byId('line').setAttribute('points', chart.map(p => p.join(',')).join(' '));
+  byId('summary').textContent = points.length.toLocaleString('en-GB') + ' pins · ' + formatDistance(plan.totalM) + ' planned';
+  byId('saved-at').textContent = 'Saved ' + new Date(plan.savedAt).toLocaleString('en-GB');
+  function showPin() {
+    const [lng, lat] = points[index], leg = plan.legs[index];
+    byId('pin').textContent = 'Pin ' + (index + 1) + ' of ' + points.length;
+    byId('coordinate').textContent = lat.toFixed(5) + '°, ' + lng.toFixed(5) + '°';
+    byId('leg').textContent = leg
+      ? 'To next pin: ' + formatDistance(leg[0]) + (leg[1] === null ? '' : ' · ' + leg[1] + '° true')
+      : 'Last planned pin';
+    byId('marker').setAttribute('cx', chart[index][0]);
+    byId('marker').setAttribute('cy', chart[index][1]);
+    previous.disabled = index === 0; next.disabled = index === points.length - 1;
+  }
+  previous.onclick = () => { if (index > 0) index--; showPin(); };
+  next.onclick = () => { if (index < points.length - 1) index++; showPin(); };
+  byId('reload').onclick = () => location.reload();
+  byId('forget').onclick = async () => {
+    try {
+      const cache = await caches.open('ventus-satnav-offline-plans-v1');
+      await cache.delete(new URL('__saved-field-plan__', scope));
+      const message = document.createElement('p');
+      message.textContent = 'Saved plan removed from this device.';
+      document.querySelector('main').replaceChildren(message, byId('reload'));
+    } catch {
+      byId('saved-at').textContent = 'Could not remove the saved plan. Try again.';
+    }
+  };
+  showPin();
+}
+
+export function offlinePlanDocument(pins, maths) {
+  const data = fieldPlan(pins, maths);
+  // Only validated number pairs, measured legs and our own ISO date reach the data element.
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Saved field plan · Ventus SatNav</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#07151a;color:#e4f6f7;font:1rem/1.45 system-ui,sans-serif}
+main{max-width:40rem;margin:auto;padding:1rem}h1{margin:.4rem 0}p{margin:.5rem 0}svg{display:block;width:100%;max-height:38vh;border:1px solid #48777c;border-radius:.5rem;background:#0a2026}
+button{min-height:44px;margin:.2rem .25rem .2rem 0;padding:.35rem .85rem;color:inherit;background:#123239;border:1px solid #56868a;border-radius:.4rem;font:inherit}
+button:focus-visible{outline:2px solid white}button:disabled{opacity:.48}small{color:#b1ced0}footer{margin-top:.8rem}
+</style></head><body><main><h1>Saved field plan</h1><p id="summary"></p>
+<svg viewBox="0 0 320 180" role="img" aria-label="North-up diagram of the planned pins"><polyline id="line" fill="none" stroke="#58d9e3" stroke-width="2.5"/><circle id="marker" r="5.5" fill="#ffdc73" stroke="#07151a" stroke-width="2"/></svg>
+<p><small>Planned straight lines · North up · GPS off</small></p>
+<section aria-live="polite"><strong id="pin"></strong><p id="coordinate"></p><p id="leg"></p></section>
+<button id="previous" type="button">Previous pin</button><button id="next" type="button">Next pin</button>
+<footer><p><small id="saved-at"></small></p><button id="reload" type="button">Reopen live map</button><button id="forget" type="button">Forget saved plan</button>
+<p><small>Check access rights, restrictions and safe working arrangements before entering land.</small></p></footer>
+</main><script type="application/json" id="saved-plan">${JSON.stringify(data)}</script>
+<script>(${displayPlan.toString()})()</script></body></html>`;
+}
+
+async function activateWorker(scope) {
+  const workerURL = new URL('../satnav-offline-plan-202611281315-worker.js', scope);
+  const previousWorkerURL = new URL('../satnav-offline-plan-20261128-worker.js', scope);
+  const existing = await navigator.serviceWorker.getRegistration(scope);
+  if (existing?.scope === scope.href) {
+    for (const worker of [existing.active, existing.installing, existing.waiting]) {
+      if (worker && worker.scriptURL !== workerURL.href && worker.scriptURL !== previousWorkerURL.href) throw new Error('This version uses a different offline map.');
+    }
+    if (existing.active?.state === 'activated' && existing.active.scriptURL === workerURL.href) return;
+  }
+  const registration = await navigator.serviceWorker.register(workerURL, {scope: scope.pathname});
+  const worker = registration.installing || registration.waiting || registration.active;
+  if (!worker) throw new Error('Offline access did not start. Try again while online.');
+  if (worker.state === 'activated') return;
+  await new Promise((resolve, reject) => {
+    const finish = () => {
+      if (worker.state === 'activated') { cleanup(); resolve(); }
+      if (worker.state === 'redundant') { cleanup(); reject(new Error('Offline access could not start.')); }
+    };
+    const cleanup = () => { clearTimeout(timeout); worker.removeEventListener('statechange', finish); };
+    const timeout = setTimeout(() => { cleanup(); reject(new Error('Offline access timed out. Try again.')); }, 15000);
+    worker.addEventListener('statechange', finish);
+    finish();
+  });
+}
+
+export function mountOfflinePlan({container, getPins, maths}) {
+  const scope = new URL('./', location.href);
+  if (!/\/atlas\/v\/satnav-[\w.-]+\/$/.test(scope.pathname)) throw new Error('A versioned SatNav entry is required.');
+  const key = new URL('__saved-field-plan__', scope);
+  const area = document.createElement('details');
+  area.innerHTML = '<summary>Offline plan</summary><p>Save selected pins on this device for offline reading.</p><button type="button">Save plan</button> <button type="button">Forget saved plan</button><p role="status"></p>';
+  const [save, forget] = area.querySelectorAll('button');
+  const status = area.querySelector('[role="status"]');
+  container.append(area);
+  if (!window.isSecureContext || !('serviceWorker' in navigator) || !('caches' in window)) {
+    save.disabled = forget.disabled = true;
+    status.textContent = 'Offline saving is unavailable in this browser.';
+    return area;
+  }
+
+  async function change(action) {
+    save.disabled = forget.disabled = true;
+    try {
+      if (action === 'save') {
+        const html = offlinePlanDocument(getPins(), maths);
+        await activateWorker(scope);
+        const cache = await caches.open(cacheName);
+        await cache.put(key, new Response(html, {headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+          'Cache-Control': 'no-store',
+        }}));
+        status.textContent = 'Saved. Reopen this map address offline to read the plan.';
+      } else {
+        const cache = await caches.open(cacheName);
+        await cache.delete(key);
+        status.textContent = 'Saved plan removed from this device.';
+      }
+    } catch (error) {
+      status.textContent = error?.message || 'Could not change the saved plan on this device.';
+    } finally {
+      save.disabled = forget.disabled = false;
+    }
+  }
+  save.onclick = () => change('save');
+  forget.onclick = () => change('forget');
+  return area;
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/field-reliability/state.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 65be28ceecca12c214fac0595f1599b935653d9f
+UTF-8 BYTES 1326 | PHYSICAL LINES 17
+==============================================================================
+BEGIN FILE
+// Pure field-state adapter: no watch, cache, DOM, or permission side effects.
+// Inject pinned SatNav compass fixQuality. resumedAt is the epoch ms of foreground resumption.
+// verifiedOfflineResources must mean an independently verified complete resource set, not navigator.onLine.
+export function assessFieldState({tracking=false,hidden=false,resumedAt=null,fix=null,now=Date.now(),networkOnline=null,verifiedOfflineResources=false,permissionDenied=false}={},fixQuality){
+  if(typeof fixQuality!=="function")throw new TypeError("canonical fixQuality required");
+  if(!Number.isFinite(now)|| (resumedAt!==null&&!Number.isFinite(resumedAt)))throw new TypeError("invalid clock");
+  const offline=networkOnline===false;
+  const mapAvailability=offline?(verifiedOfflineResources===true?"verified-cache":"offline-unverified"):"not-verified";
+  const quality=fixQuality(fix,now);
+  let gpsState;
+  if(permissionDenied)gpsState="denied";
+  else if(!tracking)gpsState="stopped";
+  else if(hidden)gpsState="background";
+  else if(resumedAt!==null&&(!fix||!Number.isFinite(fix.timestampMs)||fix.timestampMs<resumedAt))gpsState="awaiting-resume-fix";
+  else gpsState=quality;
+  return {gpsState,showMeasuredFix:!hidden&&tracking&&!permissionDenied&&["usable","poor"].includes(gpsState),canGuide:gpsState==="usable",mapAvailability};
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/field-reliability/state.test.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 3d6b6d88b61185de457abc9ee79be8741a02f15b
+UTF-8 BYTES 2096 | PHYSICAL LINES 33
+==============================================================================
+BEGIN FILE
+// Run with Node; pass a local copy of the exact pinned compass module as first argument.
+import {pathToFileURL} from 'node:url';
+import {resolve} from 'node:path';
+import {assessFieldState} from './state.mjs';
+function runTests(assess,quality){
+ const fix={longitude:0,latitude:51,accuracyM:8,timestampMs:10000};
+ const base={tracking:true,fix,now:10500};
+ const cases=[
+ ["usable",{}, "usable",true,true,"not-verified"],
+ ["poor",{fix:{...fix,accuracyM:31}},"poor",true,false,"not-verified"],
+ ["stale",{now:20001},"stale",false,false,"not-verified"],
+ ["future",{now:9999},"stale",false,false,"not-verified"],
+ ["invalid",{fix:{...fix,latitude:91}},"invalid",false,false,"not-verified"],
+ ["missing",{fix:null},"missing",false,false,"not-verified"],
+ ["stopped",{tracking:false},"stopped",false,false,"not-verified"],
+ ["denied",{permissionDenied:true},"denied",false,false,"not-verified"],
+ ["hidden",{hidden:true},"background",false,false,"not-verified"],
+ ["resume old",{resumedAt:10100},"awaiting-resume-fix",false,false,"not-verified"],
+ ["resume fresh",{resumedAt:10000},"usable",true,true,"not-verified"],
+ ["resume poor",{resumedAt:10000,fix:{...fix,accuracyM:31}},"poor",true,false,"not-verified"],
+ ["offline GPS independent",{networkOnline:false},"usable",true,true,"offline-unverified"],
+ ["verified cache",{networkOnline:false,verifiedOfflineResources:true},"usable",true,true,"verified-cache"],
+ ["online not proof",{networkOnline:true,verifiedOfflineResources:true},"usable",true,true,"not-verified"]
+ ];
+ for(const [name,over,gpsState,showMeasuredFix,canGuide,mapAvailability] of cases){
+ const actual=assess({...base,...over},quality),expected={gpsState,showMeasuredFix,canGuide,mapAvailability};
+ if(JSON.stringify(actual)!==JSON.stringify(expected))throw new Error(name+": "+JSON.stringify(actual));
+ }
+ return cases.length;
+}
+if(!process.argv[2])throw new Error('Supply local pinned SatNav nav/compass.mjs path');
+const {fixQuality}=await import(pathToFileURL(resolve(process.argv[2])).href);
+console.log(runTests(assessFieldState,fixQuality)+' field state cases passed');
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/guidance/ordered.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB d6d0d0c5a8ac48ffa97a5d2a1d3fa2c50e3616f9
+UTF-8 BYTES 4802 | PHYSICAL LINES 116
+==============================================================================
+BEGIN FILE
+// SPDX-License-Identifier: Apache-2.0
+import {createRouteFollower} from '../line/route-follower.mjs';
+
+const MAX_PINS = 20_000;
+const ARRIVAL_RADIUS_M = 15;
+const MAX_FOLLOWER_LEG_M = 1_000;
+
+function copyPin(pin, ids) {
+  const at = pin?.coordinate;
+  if (typeof pin?.id !== 'string' || !pin.id || ids.has(pin.id)) {
+    throw new RangeError('Waypoints need unique IDs');
+  }
+  if (!Array.isArray(at) || at.length !== 2 || !at.every(Number.isFinite)
+      || Math.abs(at[0]) > 180 || Math.abs(at[1]) > 90) {
+    throw new RangeError('Expected WGS84 [longitude, latitude]');
+  }
+  ids.add(pin.id);
+  return {id: pin.id, coordinate: [...at]};
+}
+
+/** Takes the same maths and compass modules used by the SatNav GPS watch. */
+export function createWaypointGuidance(maths, compass) {
+  let route = [];
+  let remainingFromPin = [];
+  let next = 0;
+  let lastSample = -Infinity;
+  let followActiveLeg = null;
+  let deviationLimit = null;
+
+  function selectLeg() {
+    followActiveLeg = null;
+    deviationLimit = null;
+    if (next === 0 || next >= route.length) return;
+    const from = route[next - 1].coordinate;
+    const to = route[next].coordinate;
+    const length = maths.distanceKm(...from, ...to) * 1000;
+    // The existing local projection takes unwrapped longitude differences.
+    if (Math.abs(from[0] - to[0]) > 180) {
+      deviationLimit = 'antimeridian';
+    } else if (length > MAX_FOLLOWER_LEG_M) {
+      deviationLimit = 'over-1-km';
+    } else if (length > 0) {
+      followActiveLeg = createRouteFollower({type: 'LineString', coordinates: [from, to]}, maths);
+    }
+  }
+
+  function setRoute(pins) {
+    if (!Array.isArray(pins) || pins.length > MAX_PINS) throw new RangeError('Too many waypoints');
+    const ids = new Set();
+    const updated = Array.from(pins, pin => copyPin(pin, ids));
+    const remaining = Array(updated.length).fill(0);
+    for (let i = updated.length - 2; i >= 0; i--) {
+      const metres = maths.distanceKm(...updated[i].coordinate, ...updated[i + 1].coordinate) * 1000;
+      if (!Number.isFinite(metres)) throw new RangeError('Cannot measure this section');
+      remaining[i] = remaining[i + 1] + metres;
+    }
+    // Preserve the visited prefix when editing points further along the route.
+    let visited = 0;
+    while (visited < next && visited < updated.length) {
+      const old = route[visited], pin = updated[visited];
+      if (old.id !== pin.id || !old.coordinate.every((value, i) => value === pin.coordinate[i])) break;
+      visited++;
+    }
+    route = updated;
+    remainingFromPin = remaining;
+    next = visited;
+    selectLeg();
+  }
+
+  function snapshot(status, quality) {
+    const target = route.length >= 2 ? route[next] : null;
+    return {
+      status, quality, targetIndex: target ? next : null, targetId: target?.id ?? null,
+      distanceM: null, bearingDeg: null, remainingM: status === 'complete' ? 0 : null,
+      plannedM: remainingFromPin[0] ?? 0,
+      offRoute: null, deviationAvailable: false, deviationLimit: null
+    };
+  }
+
+  function locate(fix, now = Date.now()) {
+    const quality = compass.fixQuality(fix, now);
+    if (route.length < 2) return snapshot('draft', quality);
+    if (next >= route.length) return snapshot('complete', quality);
+    if (quality !== 'usable') return snapshot('waiting', quality);
+    if (fix.timestampMs < lastSample) return snapshot('waiting', 'out-of-order');
+
+    const bearingToNext = () => compass.guide(fix, {coordinates: route[next].coordinate}, now);
+    let guidance = bearingToNext();
+    // A single measured fix may visit one pin. A repaint can never visit another.
+    const fresh = fix.timestampMs > lastSample;
+    lastSample = fix.timestampMs;
+    if (fresh && guidance && guidance.distanceM + guidance.accuracyM <= ARRIVAL_RADIUS_M) {
+      next++;
+      selectLeg();
+      if (next >= route.length) return snapshot('complete', quality);
+      guidance = bearingToNext();
+    }
+    if (!Number.isFinite(guidance?.distanceM)) return snapshot('waiting', 'unavailable');
+
+    // Direct guidance remains available on long legs. The follower's bounded
+    // active-leg projection supplies deviation only where supported.
+    const projectionSafe = followActiveLeg
+      && Math.abs(fix.longitude - route[next - 1].coordinate[0]) <= 180
+      && Math.abs(fix.longitude - route[next].coordinate[0]) <= 180;
+    const leg = projectionSafe ? followActiveLeg(fix, now) : null;
+    return {
+      ...snapshot('guiding', quality),
+      distanceM: guidance.distanceM, bearingDeg: guidance.bearingDeg,
+      remainingM: guidance.distanceM + remainingFromPin[next],
+      offRoute: leg?.offRoute ?? null, deviationAvailable: leg?.status === 'ok',
+      deviationLimit: followActiveLeg && !projectionSafe ? 'antimeridian' : deviationLimit
+    };
+  }
+
+  return {setRoute, locate};
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/guidance/ordered.test.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB ddc8bed462045c1fd3be2536113639b5e135bbb0
+UTF-8 BYTES 7762 | PHYSICAL LINES 185
+==============================================================================
+BEGIN FILE
+// SPDX-License-Identifier: Apache-2.0
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {createWaypointGuidance} from './ordered.mjs';
+
+const stored = '../vendor/9698781539e549deaa6ecaa4a2b34610c1f9fd29/';
+const root = process.env.SATNAV_COMPASS_ROOT
+  ? pathToFileURL(resolve(process.env.SATNAV_COMPASS_ROOT) + '/')
+  : new URL(stored, import.meta.url);
+const maths = await import(new URL('vendor/grid-distance-maths/src/geodesy.mjs', root));
+const compass = await import(new URL('nav/compass.mjs', root));
+const now = 10_000;
+const start = [-0.1, 51.5];
+const east = maths.destinationPoint(...start, 0.1, 90);
+const north = maths.destinationPoint(...east, 0.1, 0);
+const fix = (at, timestampMs = now, accuracyM = 3) => ({
+  longitude: at[0], latitude: at[1], accuracyM, timestampMs
+});
+const pin = (id, coordinate) => ({id, coordinate});
+const pins = [pin('from', start), pin('middle', east), pin('to', north)];
+function route(points = pins) {
+  const guidance = createWaypointGuidance(maths, compass);
+  guidance.setRoute(points);
+  return guidance;
+}
+function close(actual, expected, tolerance = 0.01) {
+  assert.ok(Math.abs(actual - expected) < tolerance, `${actual} differs from ${expected}`);
+}
+
+test('the first unvisited pin remains the only target, even at a later pin', () => {
+  const g = route();
+  const atEnd = g.locate(fix(north), now);
+  assert.equal(atEnd.targetId, 'from');
+  assert.equal(atEnd.status, 'guiding');
+  close(atEnd.plannedM, 200);
+  close(atEnd.remainingM, atEnd.distanceM + 200);
+  assert.equal(atEnd.offRoute, null);
+});
+
+test('an ordered walk uses canonical bearings and distance to the remaining pins', () => {
+  const g = route();
+  const leg = g.locate(fix(start), now);
+  assert.equal(leg.targetIndex, 1);
+  close(leg.bearingDeg, 90);
+  close(leg.remainingM, 200);
+  assert.equal(leg.offRoute, false);
+  const turn = g.locate(fix(east, now + 1), now + 1);
+  assert.equal(turn.targetId, 'to');
+  close(turn.bearingDeg, 0);
+  close(turn.remainingM, 100);
+  const end = g.locate(fix(north, now + 2), now + 2);
+  assert.equal(end.status, 'complete');
+  assert.equal(end.remainingM, 0);
+  assert.equal(end.bearingDeg, null);
+  assert.equal(end.targetId, null);
+  assert.equal(g.locate(null, now + 3).status, 'complete');
+});
+
+test('stale, invalid, missing, poor and out-of-order fixes cannot advance', () => {
+  const g = route();
+  const rejected = [
+    [null, 'missing'], [fix(start, -1), 'stale'], [fix(start, now + 1), 'stale'],
+    [fix([181, 0]), 'invalid'], [fix(start, now, 31), 'poor']
+  ];
+  for (const [sample, quality] of rejected) {
+    const row = g.locate(sample, now);
+    assert.equal(row.status, 'waiting');
+    assert.equal(row.quality, quality);
+    assert.equal(row.targetIndex, 0);
+    assert.equal(row.bearingDeg, null);
+  }
+  g.locate(fix(start), now);
+  const late = g.locate(fix(east, now - 1), now);
+  assert.equal(late.quality, 'out-of-order');
+  assert.equal(late.targetId, 'middle');
+});
+
+test('the accuracy circle must fit the arrival radius, no false bearing in it', () => {
+  const g = route();
+  const uncertain = g.locate(fix(start, now, 20), now);
+  assert.equal(uncertain.targetIndex, 0);
+  assert.equal(uncertain.bearingDeg, null);
+  const closeBy = maths.destinationPoint(...start, 0.012, 45);
+  const near = g.locate(fix(closeBy, now + 1, 10), now + 1);
+  assert.equal(near.targetIndex, 0);
+  const ok = g.locate(fix(start, now + 2, 15), now + 2);
+  assert.equal(ok.targetIndex, 1);
+});
+
+test('an accuracy or clock repaint cannot advance two overlapping pins', () => {
+  const g = route([pin('a', start), pin('b', start), pin('c', north)]);
+  assert.equal(g.locate(fix(start), now).targetId, 'b');
+  assert.equal(g.locate(fix(start), now + 1).targetId, 'b');
+  assert.equal(g.locate(fix(start, now + 1), now + 1).targetId, 'c');
+});
+
+test('a closed loop cannot finish while its middle waypoint is unvisited', () => {
+  const g = route([pin('A', start), pin('B', east), pin('A-return', start)]);
+  g.locate(fix(start), now);
+  assert.equal(g.locate(fix(start, now + 1), now + 1).targetId, 'B');
+  assert.equal(g.locate(fix(east, now + 2), now + 2).targetId, 'A-return');
+  assert.equal(g.locate(fix(start, now + 3), now + 3).status, 'complete');
+});
+
+test('deviation is relative to the current leg and respects fix uncertainty', () => {
+  const g = route();
+  g.locate(fix(start), now);
+  const middle = maths.destinationPoint(...start, 0.05, 90);
+  const offset = maths.destinationPoint(...middle, 0.04, 0);
+  assert.equal(g.locate(fix(offset, now + 1), now + 1).offRoute, true);
+  const lessCertain = g.locate(fix(offset, now + 2, 25), now + 2);
+  assert.equal(lessCertain.offRoute, false);
+});
+
+test('long and dateline-crossing legs retain compass guidance without a deviation claim', () => {
+  const long = route([pin('a', start), pin('b', maths.destinationPoint(...start, 2, 90))]);
+  const row = long.locate(fix(start), now);
+  close(row.remainingM, 2000);
+  close(row.bearingDeg, 90);
+  assert.equal(row.deviationAvailable, false);
+  assert.equal(row.offRoute, null);
+  assert.equal(row.deviationLimit, 'over-1-km');
+  const dateline = route([pin('a', [179.999, 0]), pin('b', [-179.999, 0])]);
+  const short = dateline.locate(fix([179.999, 0]), now);
+  close(short.remainingM, 222.64, 0.1);
+  assert.equal(short.deviationAvailable, false);
+  assert.equal(short.deviationLimit, 'antimeridian');
+  assert.equal(short.bearingDeg, 90);
+});
+
+test('a fix across the dateline cannot be projected onto a near-dateline leg', () => {
+  const g = route([pin('A', [179.996, 0]), pin('B', [179.999, 0])]);
+  assert.equal(g.locate(fix([179.996, 0]), now).deviationAvailable, true);
+  const row = g.locate(fix([-179.999, 0], now + 1), now + 1);
+  close(row.remainingM, 222.64, 0.1);
+  close(row.bearingDeg, 270);
+  assert.equal(row.offRoute, null);
+  assert.equal(row.deviationLimit, 'antimeridian');
+});
+
+test('edits to future pins keep progress and edits to visited pins revisit the first change', () => {
+  const g = route();
+  g.locate(fix(start), now);
+  g.locate(fix(east, now + 1), now + 1);
+  g.setRoute([...pins, pin('last', start)]);
+  assert.equal(g.locate(null, now).targetId, 'to');
+  g.setRoute([pin('from', start), pin('middle', north), pin('to', start)]);
+  assert.equal(g.locate(null, now).targetId, 'middle');
+  g.setRoute([pin('middle', north), pin('from', start)]);
+  assert.equal(g.locate(null, now).targetId, 'middle');
+});
+
+test('handles draft routes and rejects invalid or excessive edits atomically', () => {
+  const g = route();
+  for (const invalid of [
+    [pin('repeat', start), pin('repeat', north)], [pin('a', [181, 0])],
+    [pin('a', [0, Infinity])], Array(20_001).fill(pins[0]), null
+  ]) assert.throws(() => g.setRoute(invalid), RangeError);
+  assert.equal(g.locate(null, now).targetId, 'from');
+  g.setRoute([]);
+  assert.equal(g.locate(null, now).status, 'draft');
+  g.setRoute([pins[0]]);
+  assert.equal(g.locate(fix(start), now).status, 'draft');
+});
+
+test('route inputs and caller-owned fixes are never mutated', () => {
+  const copied = pins.map(p => pin(p.id, [...p.coordinate]));
+  const current = Object.freeze(fix(start));
+  const g = route(copied);
+  copied[0].coordinate[0] = 180;
+  copied[1].id = 'renamed';
+  const row = g.locate(current, now);
+  assert.equal(row.targetId, 'middle');
+  close(row.remainingM, 200);
+});
+
+test('20,000 ordered pins can be loaded and located', () => {
+  const many = Array.from({length: 20_000}, (_, i) => pin(String(i), [i * 0.0001, 0]));
+  const g = route(many);
+  const row = g.locate(fix([0, 0]), now);
+  assert.equal(row.targetId, '1');
+  close(row.remainingM, maths.distanceKm(0, 0, 1.9999, 0) * 1000);
+});
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/handoff.js
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 57de2d89222a24306618a165ccfa84d7b70b3eb4
+UTF-8 BYTES 17615 | PHYSICAL LINES 351
+==============================================================================
+BEGIN FILE
+/* Native GridAtlas M1 candidate; adapted from Agent33 c07f23de. */
+// Loader v2 composes script text inline; preview route is /atlas/v/<candidate>/.
+const satnavRoot = new URL('../../../', location.href);
+void async function () {
+  const compass = new URL('https://ventusltd.github.io/satnav/preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29/nav/');
+  const { buildDestination } = await import(new URL('tools/satnav/place.mjs', satnavRoot));
+  const { normaliseOrigin, validCoordinate } = await import(new URL('tools/vicinity/src/model.mjs', satnavRoot));
+  const style = document.createElement('style');
+  style.textContent = `
+    :root { --gridatlas-satnav-top:128px; }
+    @media (max-width:600px) { :root { --gridatlas-satnav-top:136px; } }
+    @media (max-width:359px) { :root { --gridatlas-satnav-top:214px; } }
+    #gridatlas-satnav-toggle { position:fixed; z-index:10019; left:12px; top:var(--gridatlas-satnav-top); }
+    #gridatlas-satnav-satnav { position:fixed; z-index:10019; right:12px; top:calc(var(--gridatlas-satnav-top) + 52px);
+      width:min(380px,calc(100% - 24px)); max-height:calc(100dvh - var(--gridatlas-satnav-top) - 64px);
+      overflow:auto; box-sizing:border-box; padding:12px;
+      border:1px solid #367078; border-radius:6px; background:#08141bed;
+      color:#e4f7f7; font:14px/1.45 ui-monospace,monospace; }
+    #gridatlas-satnav-satnav h2 { margin:0 0 8px; font:inherit; font-weight:bold; color:#00ffff; }
+    #gridatlas-satnav-satnav p { margin:8px 0 0; overflow-wrap:anywhere; }
+    #gridatlas-satnav-satnav .actions { display:flex; flex-wrap:wrap; gap:6px; }
+    #gridatlas-satnav-toggle, #gridatlas-satnav-satnav button { min-height:44px; max-width:100%; padding:6px 9px;
+      border:1px solid #367078; border-radius:3px; background:#07191f;
+      color:#bff7f9; font:14px/1.45 ui-monospace,monospace; cursor:pointer; text-align:left; touch-action:manipulation; }
+    #gridatlas-satnav-satnav button:disabled { color:#8ba0a2; cursor:default; }
+    #gridatlas-satnav-toggle:focus-visible, #gridatlas-satnav-satnav button:focus-visible { outline:2px solid #fff; outline-offset:1px; }
+    #gridatlas-satnav-satnav summary { display:flex; align-items:center; min-height:44px; cursor:pointer; }
+    #gridatlas-satnav-satnav summary::before { content:'▸'; margin-right:.5em; }
+    #gridatlas-satnav-satnav details[open] summary::before { content:'▾'; }
+    #gridatlas-satnav-satnav input { display:block; box-sizing:border-box; width:100%; min-height:44px;
+      background:#07191f; color:white; border:1px solid #367078; font-size:16px; }
+    #gridatlas-satnav-pin-label { width:100%; }
+    #gridatlas-satnav-satnav [hidden] { display:none; }
+  `;
+  document.head.append(style);
+  const panel = document.createElement('section');
+  panel.id = 'gridatlas-satnav-satnav';
+  panel.setAttribute('aria-labelledby', 'gridatlas-satnav-satnav-title');
+  const heading = document.createElement('h2');
+  heading.id = 'gridatlas-satnav-satnav-title';
+  heading.textContent = 'Where are you going?';
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  const confirmation = document.createElement('div');
+  confirmation.className = 'actions';
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  status.textContent = 'Waiting for the GridAtlas map…';
+  function button(id, name, parent = actions) {
+    const element = document.createElement('button');
+    element.type = 'button';
+    element.id = `gridatlas-satnav-${id}`;
+    element.textContent = name;
+    parent.append(element);
+    return element;
+  }
+  const mapSearch = button('map-search', 'Search projects, places or postcodes');
+  const planned = button('planned', 'Use selected search result');
+  const pick = button('pick', 'Choose point on satellite');
+  const origin = button('origin', 'Use Vicinity origin');
+  const asset = button('asset', 'Use highlighted asset');
+  const confirm = button('confirm', 'Use in SatNav', confirmation);
+  const cancel = button('cancel', 'Cancel', confirmation);
+  const vicinity = button('vicinity', 'Explore this point in Vicinity', confirmation);
+  const pinLabel = document.createElement('label');
+  pinLabel.id = 'gridatlas-satnav-pin-label';
+  pinLabel.textContent = 'Name this pin (optional)';
+  const pinName = document.createElement('input');
+  pinName.type = 'text';
+  pinName.maxLength = 120;
+  pinLabel.append(pinName);
+  confirmation.prepend(pinLabel);
+  const manual = document.createElement('form');
+  const field = (label, id) => {
+    const wrap=document.createElement('label');wrap.textContent=label;
+    const input=document.createElement('input');input.id='gridatlas-satnav-'+id;
+    input.type='text';
+    wrap.append(input);manual.append(wrap);return input;
+  };
+  const latitude=field('Latitude (signed WGS84)','latitude');
+  const longitude=field('Longitude (signed WGS84)','longitude');
+  latitude.inputMode=longitude.inputMode='decimal';
+  const manualLabel=field('Optional destination label','label');
+  const commit=button('manual','Choose coordinates',manual);commit.type='submit';
+  const lookup=document.createElement('form');
+  const searchLabel=document.createElement('label');searchLabel.textContent='Existing substation name or source ID';
+  const search=document.createElement('input');search.type='search';searchLabel.append(search);lookup.append(searchLabel);
+  const find=button('search','Find substations',lookup);
+  find.type='submit';
+  const results=document.createElement('div');lookup.append(results);
+  function disclosure(id, title, content) {
+    const details = document.createElement('details');
+    details.id = `gridatlas-satnav-${id}-details`;
+    const summary = document.createElement('summary');
+    summary.textContent = title;
+    details.append(summary, content);
+    return details;
+  }
+  panel.append(heading, actions, status, confirmation,
+    disclosure('station', 'Find an existing substation', lookup),
+    disclosure('manual', 'Enter coordinates (advanced)', manual));
+  document.body.append(panel);
+  panel.hidden = true;
+  const toggle = button('toggle','SatNav',document.body);
+  toggle.setAttribute('aria-label','SatNav destination');
+  toggle.setAttribute('aria-controls',panel.id);
+  toggle.setAttribute('aria-expanded','false');
+  const close=button('close','Close destination panel',panel);
+
+  const samePoint = (a, b) => a?.length === 2 && b?.length === 2 && a[0] === b[0] && a[1] === b[1];
+  const satellite = () => document.querySelector('#scada-ui-container input[name="bm"][value="sat"]');
+  let map, marker, armed = false, pending = null, searchEpoch=0;
+  const defaultStatus = 'Search for a destination, choose a satellite point or use an open Vicinity card.';
+  const projectRef = () => new URLSearchParams(location.search).get('repd_ref');
+  const placeSearch = () => window.__GRIDATLAS_PLACE_SEARCH__;
+  const projectSelection = () => placeSearch()?.last_selection;
+  const searchInput = () => document.getElementById('search-input');
+
+  function closePanel() {
+    if (armed) reset('Selection cancelled.');
+    panel.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+  }
+
+  toggle.onclick = () => {
+    if (!panel.hidden) { closePanel(); return; }
+    panel.hidden = false;
+    toggle.setAttribute('aria-expanded', 'true');
+  };
+  close.onclick = () => { closePanel(); toggle.focus({ preventScroll: true }); };
+  mapSearch.onclick = () => {
+    closePanel();
+    searchInput()?.focus();
+  };
+
+  // Read the exact current project or swiped item from the native Vicinity card.
+  function currentCardPoint(kind) {
+    const card = window.__GRIDATLAS_MODULES__?.ukOfftakers?.state.pp;
+    if (!card?.project) return null;
+    if (kind === 'origin') {
+      const selected = projectSelection();
+      const ref = card.r.p.repd_ref;
+      if (ref && ((selected && String(selected.repd_ref) === String(ref) && selected.mapped !== true) ||
+        samePoint(card.r.a, [-7.55716, 49.766807]))) return null;
+      return { card, name: card.r.n, at: card.r.a };
+    }
+    if(card.__vicFocus?.origin) return null;
+    const swipe = card.swipe;
+    const entry = swipe?.entries[swipe.index];
+    const highlight = swipe?.marker?.getLngLat();
+    if (!entry || !highlight || !samePoint([highlight.lng, highlight.lat], entry.at)) return null;
+    return { card, index: swipe.index, name: entry.name, at: entry.at };
+  }
+
+  function reset(message) {
+    armed = false;
+    pending = null;
+    pinName.value = '';
+    marker?.remove();
+    marker = null;
+    status.textContent = message;
+    render();
+  }
+
+  function render() {
+    pick.disabled = !map?.getLayer('l-sat') || !satellite();
+    pick.setAttribute('aria-pressed', String(armed));
+    mapSearch.disabled = !searchInput() || !placeSearch()?.ready;
+    origin.disabled = !currentCardPoint('origin');
+    asset.disabled = !currentCardPoint('asset');
+    origin.hidden = origin.disabled;
+    asset.hidden = asset.disabled;
+    confirmation.hidden = !armed && !pending;
+    confirm.hidden = !pending;
+    vicinity.hidden = !pending;
+    pinLabel.hidden = pending?.kind !== 'map';
+  }
+
+  function stage(kind, selection) {
+    if (!selection) return;
+    searchEpoch++;
+    results.textContent='';
+    reset('');
+    try {
+      const value = normaliseOrigin({ at: selection.at, name: selection.name, type: 'map-point' });
+      pending = { kind, selection: { ...selection, at: value.at }, value };
+      if (kind === 'map') marker = new window.maplibregl.Marker({ color: '#00ffff' }).setLngLat(value.at).addTo(map);
+      status.textContent = `${value.name} · ${value.at[1].toFixed(6)}, ${value.at[0].toFixed(6)}`;
+      render();
+      confirm.focus();
+    } catch {
+      reset('Choose a valid map point.');
+    }
+  }
+
+  // Same armed MapLibre click and [longitude, latitude] order as Vicinity bootstrap.
+  function mapClick(event) {
+    if (!panel.hidden && armed && event.lngLat) {
+      stage('map', { name: 'Chosen map point', at: [event.lngLat.lng, event.lngLat.lat] });
+    }
+  }
+
+  pick.onclick = () => {
+    searchEpoch++;
+    results.textContent='';
+    if (armed) { reset('Selection cancelled.'); return; }
+    reset('Tap a point on the satellite map.');
+    const input = satellite();
+    if (!input.checked) input.click();
+    armed = true;
+    render();
+  };
+  origin.onclick = () => stage('origin', currentCardPoint('origin'));
+  asset.onclick = () => stage('asset', currentCardPoint('asset'));
+  function selectedProject() {
+    const selected = projectSelection();
+    if (selected?.mapped !== true || String(selected.repd_ref) !== projectRef() ||
+      !validCoordinate([selected.longitude, selected.latitude])) return null;
+    // Keep the exact record for source status and address.
+    const rows = placeSearch().last_results.filter(row => row.repd_ref === selected.repd_ref &&
+      row.longitude === selected.longitude && row.latitude === selected.latitude);
+    return rows.length === 1 ? rows[0] : null;
+  }
+
+  function selectedLocation() {
+    const selected = placeSearch()?.last_location_selection;
+    return projectRef() === null && selected?.mapped === true &&
+      validCoordinate([selected.longitude, selected.latitude]) ? selected : null;
+  }
+
+  planned.onclick = () => {
+    const selected = projectSelection();
+    if (selected && String(selected.repd_ref) === projectRef() && selected.mapped !== true) {
+      reset('This project has no mapped location. Choose a point on satellite or enter known coordinates.');
+      return;
+    }
+    const record = selectedProject();
+    if (record) {
+      stage('planned', { name: record.name, at: [record.longitude, record.latitude], record });
+      if (pending) status.textContent += ' · ' + [
+        'REPD ' + record.repd_ref, record.status, record.address, record.postcode, 'Source point; entrance unverified',
+      ].filter(Boolean).join(' · ');
+      return;
+    }
+    const place = selectedLocation();
+    if (place) {
+      stage('location', { name: place.label, at: [place.longitude, place.latitude], place });
+      if (pending) status.textContent += ' · ' + [place.sublabel, place.provider, 'Location only'].filter(Boolean).join(' · ');
+      return;
+    }
+    reset('Select a mapped result in GridAtlas search, or choose a point on satellite.');
+  };
+  manual.onsubmit=event=>{
+    event.preventDefault();
+    const number=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+    if(!number.test(latitude.value.trim())||!number.test(longitude.value.trim())||Math.abs(Number(latitude.value))>90||Math.abs(Number(longitude.value))>180||(!Number(latitude.value)&&!Number(longitude.value))){status.textContent='Enter valid signed latitude and longitude. Previous selection retained.';return;}
+    searchEpoch++;results.textContent='';
+    stage('manual',{name:manualLabel.value.trim()||'Manual coordinate point',at:[Number(longitude.value),Number(latitude.value)]});
+  };
+  let stationIndex;
+  search.addEventListener('input', () => {
+    searchEpoch++;
+    results.textContent = '';
+  });
+  lookup.onsubmit=async event=>{
+    event.preventDefault();
+    const epoch=++searchEpoch;const query=search.value.trim();results.textContent='';
+    if(!query)return;
+    reset('Loading the existing mapped substation snapshot…');
+    try{
+      if(!stationIndex){
+        const [{buildStationIndex},response]=await Promise.all([import(new URL('tools/train/src/station-index.mjs',satnavRoot)),fetch(new URL('atlas/releases/202608300453-atlas-v9/data/grid_substations.geojson',satnavRoot))]);
+        if(!response.ok)throw Error('Substation source unavailable');
+        const data=await response.json();
+        const geodesy=window.__GRIDATLAS_MODULES__?.geodesy;
+        if(!geodesy)throw Error('Canonical geodesy is not ready');
+        stationIndex=buildStationIndex(data.features,{geodesy,datasetPin:'gridatlas baseline 1c9ed251ea31de67cc9d7e3b3d7908ea6aa39779'});
+      }
+      if(epoch!==searchEpoch)return;
+      const matches=stationIndex.search(query,{limit:25});
+      status.textContent=matches.matched?matches.matched+' source records; select the exact location. Addresses are not supplied by this snapshot.':'No matching substation in the mapped snapshot.';
+      for(const row of matches.rows){
+        const item=button('station-'+results.children.length,row.name+' · '+row.stationId+' · '+row.at[1]+', '+row.at[0],results);
+        item.onclick=()=>{if(epoch!==searchEpoch)return;stage('station',{name:row.name,at:row.at,row});};
+      }
+    }catch(error){if(epoch===searchEpoch)status.textContent='Substation provider failed: '+error.message;}
+  };
+  function stillCurrent(){
+    if(!pending)return false;
+    if(pending.kind==='planned'&&selectedProject()!==pending.selection.record){reset('Project selection changed. Select it again.');return false;}
+    if(pending.kind==='location'&&selectedLocation()!==pending.selection.place){reset('Location selection changed. Select it again.');return false;}
+    if(['origin','asset'].includes(pending.kind)){
+      const current=currentCardPoint(pending.kind), selection=pending.selection;
+      if(!current||current.card!==selection.card||current.index!==selection.index||current.name!==selection.name||!samePoint(current.at,pending.value.at)){reset('The Vicinity selection changed. Select it again.');return false;}
+    }
+    return true;
+  }
+  function destinationName(kind, value) {
+    return kind === 'map' ? pinName.value.trim() || value.name : value.name;
+  }
+  vicinity.onclick=()=>{
+    if(!stillCurrent())return;
+    const {value,selection,kind}=pending;
+    const opened=window.__GRIDATLAS_MODULES__?.ukOfftakers?.openPointVicinity?.({at:value.at,name:destinationName(kind,value),kind,repdRef:kind==='planned'?selection.record.repd_ref:null,status:kind==='planned'?selection.record.status:null});
+    if(opened){reset('Vicinity opened at the selected source point.');closePanel();}
+    else status.textContent='Vicinity engine not ready. Selection retained; retry when loaded.';
+  };
+  cancel.onclick = () => { searchEpoch++;results.textContent='';reset('Selection cancelled.'); pick.focus(); };
+  confirm.onclick = () => {
+    if (!stillCurrent()) return;
+    const { kind, value } = pending;
+    const query = buildDestination({ name: destinationName(kind, value), coordinates: value.at, mode: 'compass' });
+    location.assign(new URL(query, compass));
+  };
+  panel.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && (armed || pending)) { event.preventDefault(); cancel.click(); }
+  });
+  for (const type of ['click', 'dblclick', 'mousedown', 'pointerdown', 'touchstart']) {
+    panel.addEventListener(type, event => event.stopPropagation());
+  }
+
+  function syncFullscreenHost() {
+    const host = document.fullscreenElement || document.webkitFullscreenElement || document.body;
+    if (toggle.parentElement !== host) host.append(toggle, panel);
+  }
+
+  function refresh() {
+    const nativeMap = window.__GRIDATLAS_V9_MAP__;
+    if (nativeMap && nativeMap !== map && nativeMap.getLayer('l-sat')) {
+      map?.off('click', mapClick);
+      map = nativeMap;
+      map.on('click', mapClick);
+      status.textContent = defaultStatus;
+    }
+    syncFullscreenHost();
+    render();
+  }
+  refresh();
+  let timer = setInterval(refresh, 250);
+  window.addEventListener('pagehide', () => {
+    clearInterval(timer);
+    map?.off('click', mapClick);
+    reset(defaultStatus);
+    map = null;
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    refresh();
+    timer = setInterval(refresh, 250);
+  });
+}().catch(error => console.error('Detached SatNav handoff failed', error));
+
+END FILE
