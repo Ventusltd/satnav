@@ -1,0 +1,953 @@
+==============================================================================
+SOURCE CODE — VENTUS SATNAV
+==============================================================================
+
+29 November 2026 | version-pinned multi-repository teleprint
+SatNav: Ventusltd/satnav @ 821f36f2dccd57c9204c2f6370c332744ed3509f
+GridAtlas: Ventusltd/gridatlas @ 2cc9238caaeeac87de71187e9eae3c7823277d38
+Field release: atlas/v/satnav-road-to-field-202611281800/
+
+Scope: standalone SatNav source, CI and source manifests/licences; the tested GridAtlas release loader, manifest and SatNav/Vicinity cartridges; tools/satnav implementation, test, build and small fixture files. Excludes the wider Atlas shell, unrelated cartridges, historical composition copies, external libraries/services and live browser state. This is a GitHub API export in the Teleprinter style, not a browser capture or a run of its local Node builder. File bodies are retrieved without rewriting; Git blob identity, UTF-8 byte count and physical lines accompany each. The previous 2,694-line census is a subset of this wider export. Duplicate vendored files may be present under different paths.
+
+==============================================================================
+FILE Ventusltd/satnav/preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29/nav/app.mjs
+COMMIT 821f36f2dccd57c9204c2f6370c332744ed3509f
+GIT BLOB 9ae118926d62b1bc8741ae73235e79a9e29378d1
+UTF-8 BYTES 4243 | PHYSICAL LINES 63
+==============================================================================
+BEGIN FILE
+import {parseDestination} from './place.mjs';
+import {guide,fixQuality} from './compass.mjs';
+const el=id=>document.getElementById(id);
+let target=null,fix=null,watch=null,wake=null,generation=0,wakePending=false;
+function setTarget(t){
+  target=t;el('destination').textContent=t?(t.name||'Selected coordinates'):'No destination selected';
+  if(t){el('latitude').value=t.coordinates[1];el('longitude').value=t.coordinates[0];el('name').value=t.name;}
+  render();
+}
+function render(){
+  const now=Date.now(),quality=fixQuality(fix,now);
+  const usable=quality==='usable',fresh=usable||quality==='poor';
+  const g=usable?guide(fix,target,now):null;
+  el('distance').textContent=g?(g.distanceM>=1000?(g.distanceM/1000).toFixed(2)+' km':Math.round(g.distanceM)+' m'):'—';
+  el('bearing').textContent=g?.bearingDeg!=null?Math.round(g.bearingDeg)%360+'°':'—';
+  el('arrow').style.visibility=g?.bearingDeg!=null?'visible':'hidden';
+  if(g?.bearingDeg!=null)el('arrow').style.transform='rotate('+g.bearingDeg+'deg)';
+  el('position').textContent=fresh?'Position '+fix.latitude.toFixed(5)+', '+fix.longitude.toFixed(5):'Position unavailable';
+  el('accuracy').textContent=fresh?'Accuracy ±'+Math.round(fix.accuracyM)+' m'+(!usable?' — too uncertain for guidance':g?.withinAccuracy?' — target within uncertainty; access unverified':''):'Accuracy unavailable';
+  el('course').textContent=usable&&fix.heading!==null?'Course over ground '+Math.round(fix.heading)%360+'° (north-up display)':'North-up; course unavailable';
+  if(watch!==null&&fix)el('status').textContent=!fresh?'Location stale':!usable?'Poor location accuracy':'Location fix received';
+}
+try{const t=parseDestination(location.search);if(t){if(t.mode!=='compass')throw new Error('Only compass mode is available');setTarget(t);}}catch(e){el('targetError').textContent=e.message;}
+el('target').addEventListener('submit',e=>{
+  e.preventDefault();
+  try{
+    const p=new URLSearchParams({latitude:el('latitude').value,longitude:el('longitude').value,name:el('name').value});
+    setTarget(parseDestination(p.toString()));el('targetError').textContent='';
+  }catch(err){setTarget(null);el('targetError').textContent=err.message;}
+});
+async function acquire(){
+  const token=generation;if(watch===null||wake||wakePending||document.hidden)return;
+  wakePending=true;
+  try{const w=await navigator.wakeLock?.request('screen');if(token!==generation||watch===null){await w?.release();return;}wake=w;w?.addEventListener('release',()=>{if(wake===w)wake=null;});}
+  catch{}finally{wakePending=false;}
+}
+function stop(message='Location stopped'){
+  generation++;if(watch!==null)navigator.geolocation?.clearWatch(watch);
+  watch=null;fix=null;wake?.release().catch(()=>{});wake=null;
+  el('status').textContent=message;el('start').disabled=false;el('stop').disabled=true;render();
+}
+el('start').onclick=()=>{
+  if(watch!==null)return;
+  if(!isSecureContext||!navigator.geolocation){stop('Location unsupported or insecure context');return;}
+  const token=++generation;el('status').textContent='Requesting location';
+  try{
+    watch=navigator.geolocation.watchPosition(p=>{
+      if(token!==generation)return;
+      const c=p.coords;
+      if(![c.longitude,c.latitude,c.accuracy,p.timestamp].every(Number.isFinite)||Math.abs(c.longitude)>180||Math.abs(c.latitude)>90||c.accuracy<0){fix=null;el('status').textContent='Invalid location fix';render();return;}
+      fix={longitude:c.longitude,latitude:c.latitude,accuracyM:c.accuracy,timestampMs:p.timestamp,heading:Number.isFinite(c.heading)&&c.heading>=0&&c.heading<360&&Number.isFinite(c.speed)&&c.speed>0?c.heading:null};
+      render();
+    },e=>{
+      if(token!==generation)return;
+      if(e.code===1){stop('Location permission denied');return;}
+      fix=null;el('status').textContent=e.code===3?'Location request timed out':'Location unavailable';render();
+    },{enableHighAccuracy:true,maximumAge:1000,timeout:10000});
+    el('start').disabled=true;el('stop').disabled=false;acquire();
+  }catch{stop('Location request unavailable');}
+};
+el('stop').onclick=()=>stop();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){acquire();render();}});
+window.addEventListener('pagehide',()=>stop());setInterval(render,1000);
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/satnav/preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29/nav/compass.mjs
+COMMIT 821f36f2dccd57c9204c2f6370c332744ed3509f
+GIT BLOB 9813532f1df0ee0a6e99ab6952087d64814586ce
+UTF-8 BYTES 1192 | PHYSICAL LINES 18
+==============================================================================
+BEGIN FILE
+import {distanceKm,initialBearingDeg} from '../vendor/grid-distance-maths/src/geodesy.mjs';
+export const MAX_AGE_MS=10000, MAX_ACCURACY_M=30;
+export function fixQuality(fix,now=Date.now()){
+  if(!fix)return 'missing';
+  const {longitude,latitude,accuracyM,timestampMs}=fix;
+  if(![longitude,latitude,accuracyM,timestampMs,now].every(Number.isFinite)||accuracyM<0||Math.abs(longitude)>180||Math.abs(latitude)>90)return 'invalid';
+  const age=now-timestampMs;
+  if(age<0||age>MAX_AGE_MS)return 'stale';
+  return accuracyM>MAX_ACCURACY_M?'poor':'usable';
+}
+export function guide(fix,target,now=Date.now()){
+  if(fixQuality(fix,now)!=='usable'||!Array.isArray(target?.coordinates)||target.coordinates.length!==2)return null;
+  const {longitude,latitude,accuracyM,timestampMs}=fix;
+  const [lon,lat]=target.coordinates;
+  if(![lon,lat].every(Number.isFinite)||Math.abs(lon)>180||Math.abs(lat)>90)return null;
+  const distanceM=distanceKm(longitude,latitude,lon,lat)*1000;
+  return {distanceM,bearingDeg:distanceM<=accuracyM?null:initialBearingDeg(longitude,latitude,lon,lat),accuracyM,fixAgeMs:now-timestampMs,withinAccuracy:distanceM<=accuracyM,kind:'straight_line',accessStatus:'unverified'};
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/satnav/preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29/nav/index.html
+COMMIT 821f36f2dccd57c9204c2f6370c332744ed3509f
+GIT BLOB 6b3c278686120cccfdac5bee25a7e0af2adec713
+UTF-8 BYTES 4168 | PHYSICAL LINES 10
+==============================================================================
+BEGIN FILE
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><title>GlobalGrid2050 SatNav — Field compass</title><style>
+:root{color-scheme:dark;--bg:#000;--panel:#0b0e14;--line:#2f343d;--soft:#222;--text:#fff;--muted:#a6adbb;--accent:#00ffff;--ok:#00ff88;--solar:#ffff00;--bess:#ffae00;--off:#0066ff}
+*{box-sizing:border-box}body{margin:auto;max-width:820px;background:var(--bg);color:var(--text);font:16px/1.45 'Courier New',monospace;padding:max(12px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}h1{font-size:25px;color:var(--accent);margin:8px 0}h2{font-size:18px;overflow-wrap:anywhere}small,p{color:var(--muted)}.panel{background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:12px;margin:10px 0;min-width:0}label{display:block;margin:7px 0;min-width:0}input,button{font:inherit;min-height:44px;border-radius:5px;border:1px solid var(--line);padding:8px;background:#0a0a0a;color:var(--text);width:100%;min-width:0}button{color:var(--accent);font-weight:600;cursor:pointer}button:disabled{color:var(--muted);cursor:default}.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.dial{width:min(186px,57vw);aspect-ratio:1;border:2px solid var(--line);border-radius:50%;position:relative;margin:18px auto;display:grid;place-items:center}.north{position:absolute;top:5px;color:var(--muted)}#arrow{width:0;height:0;border-left:12px solid transparent;border-right:12px solid transparent;border-bottom:64px solid var(--accent);transform-origin:50% 100%;position:absolute;bottom:50%;visibility:hidden}#distance,#bearing{font:600 24px 'Courier New',monospace;color:var(--accent)}#status,#targetError{color:var(--bess);overflow-wrap:anywhere}#notice{font-size:14px;border-left:2px solid var(--bess);padding-left:8px}button:focus-visible,input:focus-visible{outline:2px solid white;outline-offset:2px}#position,#course,#accuracy{overflow-wrap:anywhere;margin:6px 0}#targetError:empty{display:none}@media(orientation:landscape) and (min-width:600px){.workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:start}.dial{width:120px;margin:10px auto}#arrow{border-bottom-width:40px}}
+</style></head><body>
+<small>GLOBALGRID2050 / SATNAV / DEVELOPMENT PREVIEW</small><h1>Field compass</h1><p id="notice">Straight-line bearing only — NOT A ROUTE. Access, obstacles and destination safety are unverified. Do not follow the arrow through barriers or restricted land.</p>
+<div class="workspace">
+<form id="target" class="panel"><div class="row"><label>Latitude<input id="latitude" inputmode="decimal" required></label><label>Longitude<input id="longitude" inputmode="decimal" required></label></div><label>Destination name<input id="name" maxlength="120"></label><button>Set destination</button><p id="targetError" role="alert"></p></form>
+<div class="panel"><div id="status" role="status">Location not requested</div><h2 id="destination">No destination selected</h2><div class="dial" aria-hidden="true"><span class="north">N</span><span id="arrow"></span></div><div class="row"><div><small>STRAIGHT-LINE DISTANCE</small><div id="distance">—</div></div><div><small>TRUE BEARING</small><div id="bearing">—</div></div></div><p id="position">Position unavailable</p><p id="accuracy">Accuracy unavailable</p><p id="course">North-up; course unavailable</p><div class="row"><button id="start" type="button">Start location</button><button id="stop" type="button" disabled>Stop location</button></div></div></div>
+<p>UK concept prototype. North-up bearing, not a device-heading sensor. Course over ground shown only when available. Location remains on this device. No basemap or turn guidance in this first candidate.</p><script type="module" src="./app.mjs"></script></body></html>
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/satnav/preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29/nav/place.mjs
+COMMIT 821f36f2dccd57c9204c2f6370c332744ed3509f
+GIT BLOB 546272b50712ba2f2f3b73f0fe148aa8e2535f1c
+UTF-8 BYTES 2118 | PHYSICAL LINES 27
+==============================================================================
+BEGIN FILE
+// Coordinate contract: GeoJSON order [longitude, latitude], WGS84.
+const modes = new Set(['compass','road_to_field','foot_survey','cable_trench']);
+function coordinate(value,max) {
+  if(typeof value!=='string'||!value.trim()||!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) throw new Error('invalid coordinate');
+  const n=Number(value); if(!Number.isFinite(n)||Math.abs(n)>max) throw new Error('coordinate out of range');return n;
+}
+export function parseDestination(search) {
+  const p=new URLSearchParams(search);
+  for(const k of ['latitude','longitude','to','name','mode','source','id']) if(p.getAll(k).length>1)throw new Error('duplicate '+k);
+  const mode=p.get('mode')??'compass';if(!modes.has(mode))throw new Error('invalid mode');
+  const lat=p.get('latitude'),lon=p.get('longitude'),legacy=p.get('to');
+  if(legacy!==null&&(lat!==null||lon!==null))throw new Error('conflicting coordinates');
+  let pair;
+  if(legacy!==null){const a=legacy.split(',');if(a.length!==2)throw new Error('invalid legacy coordinates');pair=[coordinate(a[1],180),coordinate(a[0],90)];}
+  else if(lat!==null||lon!==null)pair=[coordinate(lon,180),coordinate(lat,90)];
+  else return null;
+  const source=p.get('source'),id=p.get('id');
+  if((source===null)!==(id===null)||source===''||id==='')throw new Error('incomplete asset identity');
+  return {coordinates:pair,mode,name:p.get('name')??'',asset:source===null?null:{source,id},accessStatus:'unverified'};
+}
+export function buildDestination({coordinates,mode='compass',name='',asset=null}){
+  if(!Array.isArray(coordinates)||coordinates.length!==2||!coordinates.every(Number.isFinite))throw new Error('invalid coordinates');
+  const [lon,lat]=coordinates;if(Math.abs(lon)>180||Math.abs(lat)>90||!modes.has(mode))throw new Error('invalid destination');
+  const p=new URLSearchParams({latitude:String(lat),longitude:String(lon),mode,name});
+  if(asset!==null){if(typeof asset.source!=='string'||typeof asset.id!=='string'||!asset.source||!asset.id)throw new Error('invalid asset');p.set('source',asset.source);p.set('id',asset.id);}
+  return '?'+p.toString();
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/satnav/preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29/vendor/grid-distance-maths/src/geodesy.mjs
+COMMIT 821f36f2dccd57c9204c2f6370c332744ed3509f
+GIT BLOB 5a0320ca6db05273fae14f786b20223b088bc60b
+UTF-8 BYTES 16842 | PHYSICAL LINES 410
+==============================================================================
+BEGIN FILE
+/**
+ * Grid Distance Maths — canonical geodesy.
+ *
+ * Every Ventus tool that measures a distance on the grid should call this, so
+ * that the same two points always produce the same number. See
+ * docs/EARTH-MODEL.md for why R_ATLAS is the default and when to reach past it.
+ *
+ * Nothing here returns a cable route. Every function returns straight-line or
+ * great-circle geometry, with no wayleave, crossing, terrain or consent
+ * content. Consumers must carry that caveat to the user.
+ */
+
+/* ---- constants ---------------------------------------------------------- */
+
+/** WGS84 semi-major axis. The constant every deployed Ventus tool already uses. */
+export const R_ATLAS = 6378.137;
+
+/** IUGG mean radius. Turf.js default. Reads 0.112% shorter than R_ATLAS. */
+export const R_MEAN = 6371.0088;
+
+/**
+ * Gaussian mean radius of curvature at 54°N, the UK centroid. The most accurate
+ * single sphere for these latitudes: mean error 46 ppm against the ellipsoid,
+ * against 1,078 ppm for R_ATLAS. Opt in where accuracy matters more than
+ * agreeing with already-published numbers.
+ */
+export const R_UK = 6384.7272;
+
+export const WGS84 = Object.freeze({
+  a: 6378.137,
+  f: 1 / 298.257223563,
+  get b() { return this.a * (1 - this.f); },
+  get e2() { return this.f * (2 - this.f); },
+});
+
+const DEG = Math.PI / 180;
+
+/* ---- curvature ---------------------------------------------------------- */
+
+/**
+ * Meridional (north–south) and prime-vertical (east–west) radii of curvature
+ * at a latitude. These are what make a local tangent plane correct rather than
+ * merely convenient.
+ */
+export function curvatureKm(latDeg) {
+  const s = Math.sin(latDeg * DEG);
+  const t = 1 - WGS84.e2 * s * s;
+  return {
+    meridional: (WGS84.a * (1 - WGS84.e2)) / t ** 1.5,
+    primeVertical: WGS84.a / Math.sqrt(t),
+  };
+}
+
+/** Scale factors converting a degree of lon/lat to km at this latitude. */
+export function localScaleKm(latDeg) {
+  const { meridional, primeVertical } = curvatureKm(latDeg);
+  return {
+    kx: primeVertical * Math.cos(latDeg * DEG) * DEG,
+    ky: meridional * DEG,
+  };
+}
+
+/* ---- distance ----------------------------------------------------------- */
+
+/**
+ * Great-circle distance in km. The atan2 form, which stays stable at both very
+ * small and near-antipodal separations where the asin form loses precision.
+ *
+ * Identical in form and default constant to ventus-corev8engine.js haversine()
+ * and gis-sld-v5-drawing.js atlasHaversineKm().
+ */
+export function distanceKm(lon1, lat1, lon2, lat2, radius = R_ATLAS) {
+  const dLat = (lat2 - lat1) * DEG;
+  const dLon = (lon2 - lon1) * DEG;
+  const x =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * DEG) * Math.cos(lat2 * DEG) * Math.sin(dLon / 2) ** 2;
+  return radius * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+}
+
+/**
+ * Vincenty inverse solution on the WGS84 ellipsoid — the reference this
+ * repository measures its spheres against. Millimetre-grade, ~30x slower than
+ * the sphere, and non-convergent for near-antipodal pairs (returns NaN rather
+ * than a wrong answer). Use it to validate, or where a number will be quoted.
+ */
+export function distanceEllipsoidalKm(lon1, lat1, lon2, lat2) {
+  const { a, f, b } = WGS84;
+  const L = (lon2 - lon1) * DEG;
+  const U1 = Math.atan((1 - f) * Math.tan(lat1 * DEG));
+  const U2 = Math.atan((1 - f) * Math.tan(lat2 * DEG));
+  const sU1 = Math.sin(U1); const cU1 = Math.cos(U1);
+  const sU2 = Math.sin(U2); const cU2 = Math.cos(U2);
+  let lambda = L; let prev; let iter = 0;
+  let sinSigma; let cosSigma; let sigma; let cos2Alpha; let cos2SigmaM;
+  do {
+    const sl = Math.sin(lambda); const cl = Math.cos(lambda);
+    sinSigma = Math.sqrt((cU2 * sl) ** 2 + (cU1 * sU2 - sU1 * cU2 * cl) ** 2);
+    if (sinSigma === 0) return 0;
+    cosSigma = sU1 * sU2 + cU1 * cU2 * cl;
+    sigma = Math.atan2(sinSigma, cosSigma);
+    const sinAlpha = (cU1 * cU2 * sl) / sinSigma;
+    cos2Alpha = 1 - sinAlpha * sinAlpha;
+    cos2SigmaM = cos2Alpha === 0 ? 0 : cosSigma - (2 * sU1 * sU2) / cos2Alpha;
+    const C = (f / 16) * cos2Alpha * (4 + f * (4 - 3 * cos2Alpha));
+    prev = lambda;
+    lambda = L + (1 - C) * f * sinAlpha
+      * (sigma + C * sinSigma * (cos2SigmaM + C * cosSigma * (-1 + 2 * cos2SigmaM ** 2)));
+  } while (Math.abs(lambda - prev) > 1e-12 && ++iter < 200);
+  if (iter >= 200) return NaN;
+  const u2 = (cos2Alpha * (a * a - b * b)) / (b * b);
+  const A = 1 + (u2 / 16384) * (4096 + u2 * (-768 + u2 * (320 - 175 * u2)));
+  const B = (u2 / 1024) * (256 + u2 * (-128 + u2 * (74 - 47 * u2)));
+  const dSigma = B * sinSigma * (cos2SigmaM + (B / 4)
+    * (cosSigma * (-1 + 2 * cos2SigmaM ** 2)
+      - (B / 6) * cos2SigmaM * (-3 + 4 * sinSigma ** 2) * (-3 + 4 * cos2SigmaM ** 2)));
+  return b * A * (sigma - dSigma);
+}
+
+/** Cumulative length of a polyline, in km. */
+export function pathLengthKm(coords, radius = R_ATLAS) {
+  if (!Array.isArray(coords) || coords.length < 2) return 0;
+  let total = 0;
+  for (let i = 1; i < coords.length; i += 1) {
+    total += distanceKm(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1], radius);
+  }
+  return total;
+}
+
+/* ---- bearing and destination -------------------------------------------- */
+
+export function initialBearingDeg(lon1, lat1, lon2, lat2) {
+  const p1 = lat1 * DEG; const p2 = lat2 * DEG;
+  const dl = (lon2 - lon1) * DEG;
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return (Math.atan2(y, x) / DEG + 360) % 360;
+}
+
+/** Direct spherical destination: travel `km` from a point on `bearingDeg`. */
+export function destinationPoint(lon, lat, km, bearingDeg, radius = R_ATLAS) {
+  const ad = km / radius;
+  const brg = bearingDeg * DEG;
+  const p1 = lat * DEG;
+  const p2 = Math.asin(Math.sin(p1) * Math.cos(ad) + Math.cos(p1) * Math.sin(ad) * Math.cos(brg));
+  const l2 = lon * DEG + Math.atan2(
+    Math.sin(brg) * Math.sin(ad) * Math.cos(p1),
+    Math.cos(ad) - Math.sin(p1) * Math.sin(p2),
+  );
+  return [l2 / DEG, p2 / DEG];
+}
+
+/* ---- point to line ------------------------------------------------------ */
+
+/**
+ * Perpendicular distance from a point to a single segment, and the foot of that
+ * perpendicular.
+ *
+ * This is the function whose absence caused the circuit_km defect: measuring to
+ * a segment's endpoints instead of to the segment can only overstate, and by up
+ * to half the vertex spacing.
+ *
+ * The projection runs on a local tangent plane built from the WGS84 radii of
+ * curvature at the query point's own latitude, so the foot is geometrically
+ * right; the returned distance is then measured with `distanceKm`, so it is
+ * directly comparable with every other number this module produces.
+ */
+export function distanceToSegmentKm(lon, lat, aLon, aLat, bLon, bLat, radius = R_ATLAS) {
+  const { kx, ky } = localScaleKm(lat);
+  const ax = (aLon - lon) * kx; const ay = (aLat - lat) * ky;
+  const bx = (bLon - lon) * kx; const by = (bLat - lat) * ky;
+  const dx = bx - ax; const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  let t = 0;
+  if (len2 > 0) {
+    t = -(ax * dx + ay * dy) / len2;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+  }
+  const foot = [aLon + (bLon - aLon) * t, aLat + (bLat - aLat) * t];
+  return { km: distanceKm(lon, lat, foot[0], foot[1], radius), foot, t };
+}
+
+/** The nearest point on a polyline, and how far away it is. */
+export function distanceToLineKm(lon, lat, coords, radius = R_ATLAS) {
+  let best = null;
+  for (let i = 0; i < coords.length - 1; i += 1) {
+    const hit = distanceToSegmentKm(
+      lon, lat, coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1], radius,
+    );
+    if (!best || hit.km < best.km) best = { ...hit, segmentIndex: i };
+  }
+  return best;
+}
+
+/* ---- circles and area --------------------------------------------------- */
+
+/**
+ * A geodesic circle as a closed ring. The ring is INSCRIBED, so it understates:
+ * at n vertices the worst radial error is R(1 − cos(π/n)) and the area is short
+ * by 1 − (n/2π)·sin(2π/n).
+ *
+ *   n = 24   85.6 m inward at 10 km, area short 1.138%   (the zonedraw default)
+ *   n = 64   12.0 m inward at 10 km, area short 0.161%
+ *   n = 128   3.0 m inward at 10 km, area short 0.040%
+ *
+ * Default 128: the cost is trivial and it keeps the drawn ring honest against
+ * the number printed beside it.
+ */
+export function geodesicCircle(lon, lat, radiusKm, vertices = 128, radius = R_ATLAS) {
+  const ring = [];
+  for (let i = 0; i < vertices; i += 1) {
+    ring.push(destinationPoint(lon, lat, radiusKm, (i / vertices) * 360, radius));
+  }
+  ring.push(ring[0]);
+  return ring;
+}
+
+/** Inscribed-polygon error for a given vertex count, so callers can report it. */
+export function circleApproximationError(vertices) {
+  return {
+    radialFraction: 1 - Math.cos(Math.PI / vertices),
+    areaShortFraction: 1 - (vertices / (2 * Math.PI)) * Math.sin((2 * Math.PI) / vertices),
+  };
+}
+
+/** Spherical polygon area (km²) and perimeter (km) for a closed or open ring. */
+export function polygonAreaKm2(coords, radius = R_ATLAS) {
+  if (!Array.isArray(coords) || coords.length < 3) return { areaKm2: 0, perimeterKm: 0 };
+  let sum = 0;
+  for (let i = 0; i < coords.length; i += 1) {
+    const j = (i + 1) % coords.length;
+    const xi = coords[i][0] * DEG; const yi = coords[i][1] * DEG;
+    const xj = coords[j][0] * DEG; const yj = coords[j][1] * DEG;
+    sum += (xj - xi) * (2 + Math.sin(yi) + Math.sin(yj));
+  }
+  const areaKm2 = (Math.abs(sum) * radius * radius) / 2;
+  return { areaKm2, perimeterKm: pathLengthKm([...coords, coords[0]], radius) };
+}
+
+/** Familiar units for an area, for panels that report land take. */
+export function areaUnits(areaKm2) {
+  const m2 = areaKm2 * 1e6;
+  return {
+    km2: areaKm2,
+    hectares: m2 / 1e4,
+    acres: m2 / 4046.85642,
+    squareMiles: areaKm2 * 0.386102,
+    squareMetres: m2,
+  };
+}
+
+/* ---- nearest-feature search --------------------------------------------- */
+
+/**
+ * A uniform-cell spatial index. Built once over the network, it turns a
+ * whole-layer sweep into a ring search over a handful of cells.
+ *
+ * The ring expands until the best hit found is provably inside the swept area —
+ * stopping earlier is the bug that left ten projects reporting a circuit tens of
+ * kilometres further away than the one actually nearest them.
+ */
+export class SpatialIndex {
+  constructor(cellDegrees = 0.1) {
+    this.cell = cellDegrees;
+    this.buckets = new Map();
+  }
+
+  static key(i, j) { return `${i}|${j}`; }
+
+  cellOf(lon, lat) {
+    return [Math.floor(lat / this.cell), Math.floor(lon / this.cell)];
+  }
+
+  add(id, lon, lat) {
+    const [i, j] = this.cellOf(lon, lat);
+    const k = SpatialIndex.key(i, j);
+    if (!this.buckets.has(k)) this.buckets.set(k, []);
+    this.buckets.get(k).push(id);
+  }
+
+  /**
+   * Register a segment in EVERY cell its bounding box covers.
+   *
+   * Indexing only the two endpoint cells is not enough: a segment that enters a
+   * cell and leaves it again without either end landing inside is invisible
+   * from that cell, so a query sitting right beside the conductor misses it
+   * until the ring search happens to reach an endpoint. That is a silent
+   * overstatement, which is the one failure mode this whole module exists to
+   * prevent.
+   *
+   * The bounding box is deliberately conservative rather than an exact
+   * supercover walk: it can add a diagonal segment to a few cells it does not
+   * actually cross, which costs one extra distance measurement each and can
+   * never cost correctness, because `nearest` measures true distance to every
+   * candidate it pulls out.
+   */
+  addSegment(id, aLon, aLat, bLon, bLat) {
+    const [i1, j1] = this.cellOf(aLon, aLat);
+    const [i2, j2] = this.cellOf(bLon, bLat);
+    const iLo = Math.min(i1, i2); const iHi = Math.max(i1, i2);
+    const jLo = Math.min(j1, j2); const jHi = Math.max(j1, j2);
+    for (let i = iLo; i <= iHi; i += 1) {
+      for (let j = jLo; j <= jHi; j += 1) {
+        const k = SpatialIndex.key(i, j);
+        if (!this.buckets.has(k)) this.buckets.set(k, []);
+        this.buckets.get(k).push(id);
+      }
+    }
+  }
+
+  /**
+   * @param {(id:number)=>number} measure distance in km for a candidate id
+   * @returns {{id:number, km:number}|null}
+   */
+  nearest(lon, lat, measure, maxRings = 90) {
+    const [ci, cj] = this.cellOf(lon, lat);
+    let best = null;
+    const seen = new Set();
+    for (let ring = 0; ring < maxRings; ring += 1) {
+      for (let i = ci - ring; i <= ci + ring; i += 1) {
+        for (let j = cj - ring; j <= cj + ring; j += 1) {
+          if (ring && Math.abs(i - ci) !== ring && Math.abs(j - cj) !== ring) continue;
+          const bucket = this.buckets.get(SpatialIndex.key(i, j));
+          if (!bucket) continue;
+          for (const id of bucket) {
+            // A segment spans several cells, so the same id surfaces more than
+            // once. Measuring it once is the same answer for less work.
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const km = measure(id);
+            if (best === null || km < best.km) best = { id, km };
+          }
+        }
+      }
+      if (best && best.km <= this.sweptClearanceKm(lon, lat, ring)) return best;
+    }
+    return best;
+  }
+
+  /**
+   * The radius around the query point that a Chebyshev ring sweep has PROVABLY
+   * covered. Stopping before the best hit is inside this is the bounded-search
+   * defect; stopping later is merely slow.
+   *
+   * Two things make this subtler than `ring * cell`:
+   *
+   * 1. A cell is `cell` DEGREES on both axes, but a degree of longitude is
+   *    shorter than a degree of latitude and narrows towards the pole -- 0.588
+   *    of it at 54N, 0.500 at 60N. Converting both axes with ky, as this did
+   *    until it was measured, permits stopping up to twice as early as the box
+   *    justifies. A randomised sweep over 6,000 layouts then returned the wrong
+   *    nearest feature in 10.95% of them, the worst reporting 65.4 km for a
+   *    circuit 35.8 km away. Every such error overstates distance.
+   *
+   * 2. Sweeping to Chebyshev distance `ring` covers an axis-aligned box of
+   *    cells, not a disc. The query point sits somewhere inside its own cell,
+   *    not at its centre, so the guaranteed radius is the distance to the
+   *    NEAREST edge of that box -- which can be almost a whole cell less than
+   *    ring * cell on the side the point is closest to.
+   *
+   * Taking the true distance to each of the four edges, rather than assuming
+   * the worst corner, is both correct and tighter: it terminates in fewer rings
+   * than a conservative bound while never terminating too early. This mirrors
+   * `swept_radius_km` in the pipelinenews grid-proximity builder, which reached
+   * the better formulation first; the canonical module should not be behind its
+   * own consumer.
+   *
+   * kx is evaluated at the highest latitude the box reaches, where a degree of
+   * longitude is narrowest, so the east-west guarantee holds across the whole
+   * box rather than only at the query latitude.
+   */
+  sweptClearanceKm(lon, lat, ring) {
+    if (ring <= 0) return 0;
+    const [ci, cj] = this.cellOf(lon, lat);
+    const latLo = (ci - ring) * this.cell;
+    const latHi = (ci + ring + 1) * this.cell;
+    const lonLo = (cj - ring) * this.cell;
+    const lonHi = (cj + ring + 1) * this.cell;
+    const ky = localScaleKm(lat).ky;
+    const worstLat = Math.min(Math.max(Math.abs(latLo), Math.abs(latHi)), 89.9);
+    const kx = localScaleKm(worstLat).kx;
+    return Math.min(
+      (lat - latLo) * ky, (latHi - lat) * ky,
+      (lon - lonLo) * kx, (lonHi - lon) * kx,
+    );
+  }
+}
+
+/* ---- guardrail ---------------------------------------------------------- */
+
+/**
+ * The caveat every consumer must show. Exported so no tool has to reword it,
+ * and so a tool cannot quietly ship without it.
+ *
+ * `headroom` is the one a distance cannot answer at all. Fault level and
+ * thermal headroom are a property of the network, not of the geometry, and the
+ * only honest thing a proximity number can say about them is that they require
+ * DNO data and a study.
+ */
+export const STRAIGHT_LINE_CAVEAT = Object.freeze({
+  distance: "Straight-line distance to mapped geometry. Not a cable route, not a "
+    + "connection length, and no wayleave, crossing, terrain or consent content.",
+  substation: "A mapped substation point does not confirm capacity, voltage "
+    + "suitability, connection rights, queue position or acceptance by any network party.",
+  coverage: "Absence from a mapped layer is not absence on the ground.",
+  headroom: "Fault level and thermal headroom cannot be inferred from distance. "
+    + "They depend on DNO network data such as source impedance, fault infeed and "
+    + "existing committed connections, and are established by a connection study, "
+    + "not by geometry.",
+});
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/satnav/scope/index.html
+COMMIT 821f36f2dccd57c9204c2f6370c332744ed3509f
+GIT BLOB 2aa21cbeff6219caf2f94cd7b23b59eb32a3f0ff
+UTF-8 BYTES 15208 | PHYSICAL LINES 63
+==============================================================================
+BEGIN FILE
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="SatNav: UK electricity infrastructure navigation in development, with a GPS field compass test preview.">
+<title>SatNav | GlobalGrid2050</title>
+<style>
+:root{--bg:#000;--panel:#0b0e14;--line:#2f343d;--soft:#222;--text:#fff;--muted:#a6adbb;--accent:#00ffff;--ok:#00ff88;--solar:#ffff00;--bess:#ffae00;--off:#0066ff}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--text);font-family:'Courier New',monospace}body{font-size:14px;line-height:1.6}a{color:var(--accent)}a:focus-visible,button:focus-visible{outline:2px solid #fff;outline-offset:3px}.hud-header{background:#0a0a0a;border:1px solid #333;border-radius:6px;padding:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.brand{font:800 17px -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:5px;color:#fff;text-decoration:none}.brand small{display:block;color:#888;letter-spacing:2px;font:10px 'Courier New',monospace}.hud-val{color:var(--accent);font-weight:bold;letter-spacing:1px;text-shadow:0 0 5px #00ffff}.shell{max-width:1120px;margin:auto;padding:12px 20px 28px}.hero,.panel{background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:20px;margin:12px 0}.hero h1{font-size:clamp(30px,6vw,52px);line-height:1.1;color:var(--accent);margin:0 0 4px;letter-spacing:2px}.concept{color:var(--muted);font-size:12px}.hero p{max-width:78ch}h2{font-size:16px;color:var(--accent);letter-spacing:1px;margin:0 0 10px}h3{font-size:14px;color:var(--text);margin:0 0 6px}p{margin:8px 0}ul,ol{padding-left:22px;margin:8px 0}li{margin:6px 0}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.grid .panel{margin:0}.key-group{border-left:2px solid #333;padding-left:12px}.key-title{color:#66ccff;font-size:12px;font-weight:bold}.muted,footer{color:var(--muted)}.button{display:inline-flex;align-items:center;min-height:44px;border:1px solid #444;background:#0a0a0a;color:var(--accent);padding:7px 12px;text-decoration:none;font-weight:bold}.button:hover{border-color:var(--accent)}.links{display:flex;gap:8px;flex-wrap:wrap}.links a{max-width:100%;overflow-wrap:anywhere}.notice{border-left:2px solid var(--bess);padding:8px 12px;color:var(--muted)}footer{border-top:1px solid var(--soft);padding-top:12px;font-size:12px}
+#headlineTicker{background:#000;border-block:1px solid #333;overflow:hidden;margin-bottom:4px}.ticker-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 12px;color:var(--muted);font-size:11px;flex-wrap:wrap}.ticker-top a{color:var(--muted)}.ticker-top button{background:#000;color:#fff;border:1px solid #333;min-height:32px;font:11px 'Courier New',monospace;cursor:pointer}.pn-ticker-viewport{overflow:hidden;min-width:0}.pn-ticker-track{display:flex;width:max-content;animation:pn-neon-flow var(--pn-cycle-duration,120s) linear infinite}.pn-ticker-cycle{display:flex;flex:none;gap:40px;list-style:none;margin:0;padding:0 40px 0 16px}.pn-ticker-item{display:flex;align-items:center;white-space:nowrap;min-height:30px;gap:8px;margin:0}.pn-ticker-title{color:#ff3038;text-shadow:0 0 4px #ff2029b3,0 0 9px #ff20294d;font-weight:700;font-size:11px;text-decoration:none}.pn-ticker-date{color:#f33;font-size:10px}.pn-ticker-copy{pointer-events:none;user-select:none}.ticker-fallback{padding:6px 12px;color:var(--muted)}#headlineTicker[data-reading=true] .pn-ticker-track{animation:none;transform:none}#headlineTicker[data-reading=true] .pn-ticker-copy{display:none}#headlineTicker[data-reading=true] .pn-ticker-viewport{overflow-x:auto}@keyframes pn-neon-flow{to{transform:translateX(-50%)}}@media(hover:hover){#headlineTicker:hover .pn-ticker-track{animation-play-state:paused}}@media(prefers-reduced-motion:reduce){.pn-ticker-track{animation:none!important}.pn-ticker-copy{display:none}.pn-ticker-viewport{overflow-x:auto}}@media(max-width:650px){.shell{padding:6px 9px 16px}.grid{grid-template-columns:minmax(0,1fr)}.hero,.panel{padding:13px}.brand{letter-spacing:3px}.hero h1{font-size:34px}}
+.launch-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:16px 0}.launch-card{display:flex;flex-direction:column;gap:8px;padding:12px;background:#0a0a0a;border:1px solid var(--line);border-radius:5px;min-width:0}.launch-card:first-child{border-color:var(--accent)}.launch-card p{margin:0;overflow-wrap:anywhere}.launch-status{font-size:11px;letter-spacing:1px;color:var(--muted)}.launch-status.ready{color:var(--ok)}.launch-card .button{margin-top:auto;width:100%;justify-content:center;text-align:center;font:700 14px/1.35 'Courier New',monospace;white-space:normal;overflow-wrap:anywhere;border-radius:3px}.launch-card button:disabled{color:var(--muted);border-color:var(--line);cursor:not-allowed;opacity:1}.launch-card button:disabled:hover{border-color:var(--line)}@media(max-width:760px){.launch-grid{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<section id="headlineTicker" aria-label="Pipeline News headlines">
+<div class="ticker-top"><a href="https://globalgrid2050.com/uk_renewables_pipeline/202611232245/">PIPELINE NEWS</a><span id="newsStatus" role="status">Loading shared headline feed…</span><button id="pauseTicker" type="button" aria-pressed="false">Pause ticker</button></div>
+<div class="pn-ticker-viewport" tabindex="0" aria-label="Headlines; scroll when paused"><div class="pn-ticker-track" id="tickerTrack"><p class="ticker-fallback">Headlines are available on <a href="https://globalgrid2050.com/uk_renewables_pipeline/202611232245/">Pipeline News</a>.</p></div></div>
+<noscript><p class="ticker-fallback">JavaScript is disabled. Open Pipeline News for headlines.</p></noscript>
+</section>
+<div class="shell">
+<header class="hud-header"><a class="brand" href="https://www.globalgrid2050.com/">GLOBALGRID2050<small>VENTUS | ELECTRICITY INFRASTRUCTURE</small></a><span class="hud-val">SATNAV / UNITED KINGDOM</span></header>
+<main>
+<section class="hero"><h1>SatNav</h1><small class="concept">Development preview — GPS prototype available</small><p>Mobile location awareness for UK electricity infrastructure.</p><p class="muted">The GPS field compass is available for testing. GridAtlas destination selection and transmission-line positioning are being developed using existing GlobalGrid2050 tools.</p>
+<div class="launch-grid" aria-label="SatNav applications">
+<article class="launch-card"><span class="launch-status ready">AVAILABLE · TEST PREVIEW</span><h3>GPS field compass</h3><p class="muted">Live position and accuracy, straight-line distance and true bearing to a selected destination. Location stays on the device.</p><a id="launch-gps" class="button" href="https://ventusltd.github.io/satnav/preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29/nav/">Launch SatNav — GPS prototype</a></article>
+<article class="launch-card"><span class="launch-status">INTEGRATION IN PROGRESS</span><h3>GridAtlas destination selection</h3><p id="gridatlas-status" class="muted">Choose a destination on existing satellite imagery or through Vicinity, confirm it, then launch the compass. Not yet available.</p><button id="launch-gridatlas" class="button" type="button" disabled aria-describedby="gridatlas-status">GridAtlas Navigation</button></article>
+<article class="launch-card"><span class="launch-status">IN DEVELOPMENT</span><h3>Selected transmission line</h3><p id="line-status" class="muted">Show measured GPS position and accuracy alongside selected line geometry, with a separate nearest point. Not yet available.</p><button id="launch-line" class="button" type="button" disabled aria-describedby="line-status">Transmission-line Navigation</button></article>
+</div>
+<p class="notice">The GPS preview is a north-up compass, not turn-by-turn navigation or a device-heading sensor. A mapped point or line does not establish permission to enter land.</p><div class="links"><a class="button" href="https://ventusltd.github.io/gridatlas/atlas/">Explore GridAtlas</a><a class="button" href="https://globalgrid2050.com/uk_renewables_pipeline/202611232245/">Open Pipeline News</a></div></section>
+<section class="panel"><h2>Capabilities and development scope</h2><div class="grid">
+<div class="key-group"><h3>01 / Locate</h3><p class="muted">Device-based location, reported GPS accuracy, true bearing and straight-line distance to a selected point are available in the test preview. Location stays on the device.</p></div>
+<div class="key-group"><h3>02 / Navigate</h3><p class="muted">GridAtlas destination selection and selected-line positioning are in development. Validated route-following and authorised last-mile navigation are later capabilities, not available in this preview.</p></div>
+<div class="key-group"><h3>03 / Observe</h3><p class="muted">Explore surrounding grid infrastructure through the existing connected tools. Local field observations and terrain-assisted workflows are future capabilities.</p></div>
+<div class="key-group"><h3>04 / Integrate</h3><p class="muted">Use existing project identities, network geometry, terrain information and engineering calculations without creating a competing design platform.</p></div>
+</div></section>
+<section class="panel"><h2>Connected tools</h2><div class="grid">
+<div class="key-group"><a class="key-title" href="https://ventusltd.github.io/gridatlas/atlas/">GridAtlas / Vicinity</a><p class="muted">Mapped infrastructure and proximity analysis.</p></div>
+<div class="key-group"><a class="key-title" href="https://ventusltd.github.io/kuiper-belt/see-through/">See Through / Kuiper</a><p class="muted">Substation exploration and infrastructure visualisation.</p></div>
+<div class="key-group"><a class="key-title" href="https://ventusltd.github.io/ventus-grid-engine/">Ventus Grid Engine</a><p class="muted">Existing engineering context and distance calculations.</p></div>
+<div class="key-group"><a class="key-title" href="https://globalgrid2050.com/energy-transition-simulator/202609282123/overlay.html">Solar Design Studio</a><p class="muted">Terrain-based design and proposed route geometry.</p></div>
+<div class="key-group"><a class="key-title" href="https://github.com/Ventusltd/lidar">LiDAR</a><p class="muted">Terrain and elevation data, subject to regional coverage and licensing.</p></div>
+<div class="key-group"><a class="key-title" href="https://globalgrid2050.com/uk_renewables_pipeline/202611232245/">Pipeline News</a><p class="muted">Project intelligence and the shared headline feed above.</p></div>
+</div></section>
+<section class="panel"><h2>Geographical scope</h2><p>England, Scotland, Wales and Northern Ireland. Data coverage, accuracy, access rights and coordinate systems must be verified for each region. Nationwide routing and offline availability are not currently claimed.</p></section>
+<section class="panel"><h2>Development priorities</h2><ol><li>Available for testing: mobile location and compass prototype, with accuracy and permission controls.</li><li>Milestone 1: select and confirm a GridAtlas or Vicinity destination, then launch the compass.</li><li>Milestone 2: live measured position and accuracy alongside a selected transmission line.</li><li>Later: validated route following, authorised last-mile routing and offline coverage, subject to evidence and permissions.</li></ol><p class="notice">A mapped asset is not an authorised entrance. Routes require appropriate access permissions and field safety assessment. Straight-line bearing and distance are not navigable routes.</p></section>
+</main><footer>SatNav is a development preview, not an operational navigation service, survey instrument or approved engineering design. <a href="https://github.com/Ventusltd/satnav">Open-source project</a> · <a href="https://www.globalgrid2050.com/">GlobalGrid2050</a></footer>
+</div>
+<script type="module">
+const ticker=document.getElementById('headlineTicker'),track=document.getElementById('tickerTrack'),status=document.getElementById('newsStatus'),pause=document.getElementById('pauseTicker');
+const live='https://raw.githubusercontent.com/Ventusltd/globalgrid2050/pipeline-news-data/dist/pipeline_headlines.json';
+const snapshot='https://raw.githubusercontent.com/Ventusltd/globalgrid2050/032e28629125515650ea14d99091362ba46ee457/uk_renewables_pipeline/202611232245/news/pipeline_headlines.snapshot.json';
+const safeLink=value=>{try{const u=new URL(value);return ['https:','http:'].includes(u.protocol)&&!u.username&&!u.password?u.href:null}catch{return null}};
+function valid(doc){return doc?.schema==='globalgrid2050.news.pipeline-headlines.v1'&&Array.isArray(doc.items)&&Number.isFinite(Date.parse(doc.generated_at))}
+function render(doc,saved){if(!valid(doc))throw Error('Invalid headline feed');const seen=new Set();const items=doc.items.filter(x=>{const url=safeLink(x?.link);if(!url||typeof x.title!=='string'||!x.title.trim()||typeof x.source!=='string'||!x.source.trim()||seen.has(url))return false;seen.add(url);return true}).slice(0,20);if(!items.length)throw Error('No available headlines');
+const cycle=document.createElement('ul');cycle.className='pn-ticker-cycle';for(const item of items){const li=document.createElement('li');li.className='pn-ticker-item';const a=document.createElement('a');a.className='pn-ticker-title';a.href=safeLink(item.link);a.textContent=item.title+' — '+item.source;li.append(a);const date=document.createElement('span');date.className='pn-ticker-date';date.textContent=Number.isFinite(Date.parse(item.date))?item.date.slice(0,10):'Date unavailable';li.append(date);cycle.append(li)}const copy=cycle.cloneNode(true);copy.classList.add('pn-ticker-copy');copy.setAttribute('aria-hidden','true');copy.inert=true;copy.querySelectorAll('a').forEach(a=>a.tabIndex=-1);track.replaceChildren(cycle,copy);track.style.setProperty('--pn-cycle-duration',Math.max(20,items.length*8)+'s');status.textContent=(saved?'Saved snapshot':doc.status==='ok'?'Shared feed':'Shared feed — '+(doc.status==='partial'?'partial collection':doc.status==='failed'?'collection failed':'status unknown'))+' · '+new Date(doc.generated_at).toISOString().slice(0,16).replace('T',' ')+' UTC';if(Date.now()-Date.parse(doc.generated_at)>48*3600000)status.textContent+=' · refresh overdue';}
+function setReading(on){ticker.dataset.reading=String(on);pause.setAttribute('aria-pressed',String(on));pause.textContent=on?'Resume ticker':'Pause ticker'}
+pause.addEventListener('click',()=>setReading(ticker.dataset.reading!=='true'));ticker.querySelector('.pn-ticker-viewport').addEventListener('focusin',()=>setReading(true));ticker.querySelector('.pn-ticker-viewport').addEventListener('pointerdown',()=>setReading(true));
+async function load(url){const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),6000);try{const r=await fetch(url,{cache:'no-store',signal:ctl.signal});if(!r.ok)throw Error('Feed unavailable');return await r.json()}finally{clearTimeout(timer)}}
+try{render(await load(live),false)}catch{try{render(await load(snapshot),true)}catch{status.textContent='Headline feed unavailable — open Pipeline News';}}
+</script>
+</body>
+</html>
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/satnav/.github/workflows/public-scope.yml
+COMMIT 821f36f2dccd57c9204c2f6370c332744ed3509f
+GIT BLOB 7a21efa0adf9c2424c842bdaa04a0f7793c34c07
+UTF-8 BYTES 12456 | PHYSICAL LINES 188
+==============================================================================
+BEGIN FILE
+name: SatNav public landing page
+on:
+  pull_request:
+    paths: ['scope/**', '.github/workflows/public-scope.yml']
+  push:
+    paths: ['scope/**', '.github/workflows/public-scope.yml']
+permissions:
+  contents: read
+concurrency:
+  group: satnav-scope-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install playwright==1.51.0
+          python -m playwright install --with-deps chromium webkit
+      - name: Test public scope, exact palette, mobile layout and feed failure
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          import json, threading, http.server, subprocess, hashlib
+          from collections import Counter
+          from html.parser import HTMLParser
+          from urllib.request import Request, urlopen
+          html=Path('scope/index.html').read_text()
+          baseline='19737b9975495aebb4bd247e39c6509151fb576f'
+          prior=subprocess.check_output(['git','show',baseline+':scope/index.html']).decode()
+          assert 'Development preview — GPS prototype available' in html
+          assert '(concept only stage)' not in html
+          assert html.split('<script type="module">')[1]==prior.split('<script type="module">')[1], 'Ticker script changed'
+          assert html.split('<style>')[1].startswith(prior.split('<style>')[1].split('</style>')[0]), 'Existing CSS changed'
+          class Links(HTMLParser):
+              def __init__(self): super().__init__(); self.links=[]
+              def handle_starttag(self,tag,attrs):
+                  if tag=='a': self.links.extend(v for k,v in attrs if k=='href')
+          before=Links();before.feed(prior)
+          after=Links();after.feed(html)
+          gps='https://ventusltd.github.io/satnav/preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29/nav/'
+          assert Counter(after.links)==Counter(before.links)+Counter([gps]), 'Existing links lost or replaced'
+          changed=subprocess.check_output(['git','diff','--name-only',baseline,'HEAD'],text=True).splitlines()
+          assert set(changed)<= {'scope/index.html','.github/workflows/public-scope.yml'}, changed
+          p1=Path('preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29')
+          manifest=json.loads((p1/'manifest.json').read_text())
+          assert len(manifest['files'])==7
+          def get(url):
+              with urlopen(Request(url,headers={'Accept-Encoding':'identity','Cache-Control':'no-cache','User-Agent':'GlobalGrid2050-scope-regression'}),timeout=15) as r:
+                  assert r.status==200,url
+                  return r.read()
+          for f in manifest['files']:
+              data=(p1/f['path']).read_bytes()
+              assert hashlib.sha256(data).hexdigest()==f['sha256'],f['path']
+              assert get(gps.rsplit('nav/',1)[0]+f['path'])==data,f['path']
+          assert get(gps)==(p1/'nav/index.html').read_bytes()
+          assert b'https://ventusltd.github.io/satnav/scope/' in get('https://www.globalgrid2050.com/')
+          print('PASS seven immutable public files, entry, homepage connection; retained',len(before.links),'existing static links',flush=True)
+          for forbidden in ('Neural Link','Agent 22','Agent 23','Agent 24','Agent 28','swarm','CI/CD'):
+              assert forbidden.lower() not in html.lower(), forbidden
+          for value in ('--bg:#000','--panel:#0b0e14','--accent:#00ffff','--text:#fff','#ff3038'):
+              assert value in html, value
+          assert 'England, Scotland, Wales and Northern Ireland' in html
+          srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),http.server.SimpleHTTPRequestHandler)
+          threading.Thread(target=srv.serve_forever,daemon=True).start()
+          url=f'http://127.0.0.1:{srv.server_port}/scope/'
+          fixture={'schema':'globalgrid2050.news.pipeline-headlines.v1','generated_at':'2026-11-24T03:01:20Z','status':'partial','items':[{'title':'Grid fixture','source':'Test publisher','link':'https://example.com/story','date':'2026-11-24T00:00:00Z'},{'title':'Unsafe fixture','source':'Test','link':'javascript:alert(1)'},{'title':'Duplicate fixture','source':'Test','link':'https://example.com/story'}]}
+          with sync_playwright() as p:
+              for name in ('chromium','webkit'):
+                  browser=getattr(p,name).launch()
+                  for width,height in [(1440,900),(390,844),(844,390),(320,568)]:
+                      page=browser.new_page(viewport={'width':width,'height':height},reduced_motion='reduce')
+                      errors=[]
+                      page.on('pageerror',lambda e:errors.append(str(e)))
+                      page.route('https://raw.githubusercontent.com/**',lambda r:r.fulfill(status=200,content_type='application/json',headers={'access-control-allow-origin':'*'},body=json.dumps(fixture)))
+                      page.goto(url)
+                      page.locator('.pn-ticker-title').first.wait_for()
+                      assert page.locator('h1').inner_text()=='SatNav'
+                      assert page.locator('.launch-card').count()==3
+                      launch=page.locator('#launch-gps')
+                      assert launch.get_attribute('href')==gps
+                      assert launch.inner_text()=='Launch SatNav — GPS prototype'
+                      assert launch.bounding_box()['height']>=44
+                      assert launch.evaluate('(e)=>getComputedStyle(e).color')=='rgb(0, 255, 255)'
+                      for id_,description in [('launch-gridatlas','gridatlas-status'),('launch-line','line-status')]:
+                          item=page.locator('#'+id_)
+                          assert item.is_disabled()
+                          assert item.get_attribute('aria-describedby')==description
+                          assert item.bounding_box()['height']>=44
+                          assert not item.evaluate('(e)=>{e.focus();return document.activeElement===e}')
+                      launch.focus()
+                      assert launch.evaluate('(e)=>document.activeElement===e')
+                      assert page.locator('.launch-card').first.evaluate('(e)=>getComputedStyle(e).borderColor')=='rgb(0, 255, 255)'
+                      page.route(gps,lambda route:route.fulfill(status=200,content_type='text/html',body='<title>GPS launch target</title>'))
+                      launch.press('Enter')
+                      page.wait_for_url(gps)
+                      assert page.title()=='GPS launch target'
+                      page.goto(url)
+                      page.locator('.pn-ticker-title').first.wait_for()
+                      assert page.locator('.pn-ticker-cycle:not(.pn-ticker-copy) a').count()==1
+                      assert 'Test publisher' in page.locator('.pn-ticker-title').first.inner_text()
+                      assert 'partial collection' in page.locator('#newsStatus').inner_text()
+                      assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                      assert page.locator('body').evaluate('(e)=>getComputedStyle(e).backgroundColor')=='rgb(0, 0, 0)'
+                      assert page.locator('h1').evaluate('(e)=>getComputedStyle(e).color')=='rgb(0, 255, 255)'
+                      page.locator('#pauseTicker').click()
+                      assert page.locator('#pauseTicker').get_attribute('aria-pressed')=='true'
+                      page.locator('#pauseTicker').click()
+                      assert page.locator('#pauseTicker').get_attribute('aria-pressed')=='false'
+                      assert not errors,errors
+                      page.close()
+                  for mode in ('snapshot','offline'):
+                      page=browser.new_page(viewport={'width':390,'height':844})
+                      def reply(route):
+                          if mode=='snapshot' and 'snapshot.json' in route.request.url:
+                              route.fulfill(status=200,content_type='application/json',headers={'access-control-allow-origin':'*'},body=json.dumps(fixture))
+                          else: route.fulfill(status=503,headers={'access-control-allow-origin':'*'},body='unavailable')
+                      page.route('https://raw.githubusercontent.com/**',reply)
+                      page.goto(url)
+                      page.wait_for_function("(mode)=>document.getElementById('newsStatus').textContent.includes(mode)",arg='Saved snapshot' if mode=='snapshot' else 'Headline feed unavailable')
+                      page.close()
+                  browser.close()
+          print('PASS: 8 browser/viewport cases, 4 feed fallback cases; launch, disabled entries, accessibility, retained palette, layout, ticker and links.')
+          srv.shutdown()
+          PY
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Run exact pinned CVAA on baseline and candidate, retain actual findings
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p /tmp/satnav-scope-cvaa /tmp/satnav-scope-receipts
+          git -C /tmp/satnav-scope-cvaa init -q
+          git -C /tmp/satnav-scope-cvaa fetch --depth=1 https://github.com/Ventusltd/cvaa.git b124c39e5343b24dd5b546a0c279a1c06360bdad
+          git -C /tmp/satnav-scope-cvaa checkout -q --detach FETCH_HEAD
+          test "$(git -C /tmp/satnav-scope-cvaa rev-parse HEAD)" = b124c39e5343b24dd5b546a0c279a1c06360bdad
+          git worktree add --detach /tmp/satnav-scope-baseline 19737b9975495aebb4bd247e39c6509151fb576f
+          set +e
+          node /tmp/satnav-scope-cvaa/inoculate.mjs /tmp/satnav-scope-baseline --no-write --json > /tmp/satnav-scope-receipts/baseline.log 2>&1
+          baseline_exit=$?
+          node /tmp/satnav-scope-cvaa/inoculate.mjs "$PWD" --no-write --json > /tmp/satnav-scope-receipts/candidate.log 2>&1
+          candidate_exit=$?
+          set -e
+          echo "CVAA actual exits: baseline=$baseline_exit candidate=$candidate_exit"
+          export BASELINE_EXIT="$baseline_exit" CANDIDATE_EXIT="$candidate_exit"
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path('/tmp/satnav-scope-receipts')
+          def read(name):
+              lines=(p/(name+'.log')).read_text().splitlines()
+              for line in reversed(lines):
+                  if line.startswith('{"schema":"cvaa.run.v1"'):
+                      result=json.loads(line)
+                      assert len(result['results'])==46, 'CVAA registry results incomplete'
+                      assert not result['shallow']
+                      return result
+              raise AssertionError('No CVAA result: '+name+' '+str(lines[-10:]))
+          a,b=read('baseline'),read('candidate')
+          def counts(d):
+              return {s:sum(x['state']==s for x in d['results']) for s in ['fail','warn','skipped','immune']}
+          def issues(d):
+              return {(r['vaccine'],r['level'],f) for r in d['results'] for f in r['findings']}
+          new=sorted(issues(b)-issues(a))
+          receipt={'registry':'b124c39e5343b24dd5b546a0c279a1c06360bdad','baseline':counts(a),'candidate':counts(b),'baseline_exit':int(os.environ['BASELINE_EXIT']),'candidate_exit':int(os.environ['CANDIDATE_EXIT']),'new_findings':new,'candidate_results':b['results']}
+          (p/'cvaa-comparison.json').write_text(json.dumps(receipt,indent=2)+'\n')
+          print(json.dumps({k:v for k,v in receipt.items() if k!='candidate_results'},indent=2),flush=True)
+          assert receipt['baseline_exit'] in (0,1) and receipt['candidate_exit'] in (0,1)
+          assert not new,'New CVAA findings'
+          print('PASS CVAA non-regression; existing findings remain explicitly recorded, not immunity.')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: landing-cvaa-receipts
+          path: /tmp/satnav-scope-receipts/
+          if-no-files-found: warn
+          retention-days: 14
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/satnav/.github/workflows/public-scope-served.yml
+COMMIT 821f36f2dccd57c9204c2f6370c332744ed3509f
+GIT BLOB b7fa1ba1db1f86f83d8d7d7f6f3fc324d169a5ff
+UTF-8 BYTES 4691 | PHYSICAL LINES 84
+==============================================================================
+BEGIN FILE
+name: SatNav public served-byte verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scope/**', '.github/workflows/public-scope-served.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mark public verification pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=pending -f context=satnav/public-scope -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -f description="Checking public scope and pinned homepage bytes"
+      - name: Verify scope page and full homepage bundle against current owner pin
+        run: |
+          python - <<'PY'
+          import hashlib,json,time
+          from pathlib import Path
+          from urllib.request import Request,urlopen
+          from html.parser import HTMLParser
+          def get(url):
+              with urlopen(Request(url,headers={'Cache-Control':'no-cache','Accept-Encoding':'identity','User-Agent':'GlobalGrid2050-public-verifier'}),timeout=20) as r:
+                  assert r.status==200
+                  return r.read(1_100_000)
+          def sha(data):return hashlib.sha256(data).hexdigest()
+          pin=json.loads(get('https://raw.githubusercontent.com/Ventusltd/globalgrid2050/main/catalogue/homepage-owner.json'))
+          assert pin['repository']=='Ventusltd/globalgrid2050-homepage'
+          assert len(pin['commit'])==40 and len(pin['files'])==7
+          owner='https://raw.githubusercontent.com/'+pin['repository']+'/'+pin['commit']+'/'
+          files={}
+          for name,digest in pin['files'].items():
+              data=get(owner+name)
+              assert sha(data)==digest,name
+              files[name]=data
+          source=files.pop('index.html').decode('utf-8-sig')
+          assert source.count('id="satnav-concept"')==1
+          assert source.count('https://ventusltd.github.io/satnav/scope/')==1
+          assert '(concept only stage)' in source
+          class Links(HTMLParser):
+              def __init__(self):super().__init__();self.links=[]
+              def handle_starttag(self,tag,attrs):
+                  if tag=='a':self.links.extend(v for k,v in attrs if k=='href')
+          before=Links()
+          before.feed(get('https://raw.githubusercontent.com/Ventusltd/globalgrid2050-homepage/63c5e2bfcb56695c0269d4172611e93c062d8ccd/index.html').decode())
+          after=Links();after.feed(source)
+          assert set(before.links)<=set(after.links),'Existing homepage links lost'
+          for name in ('versioned-homepage.css','versioned-homepage.js'):
+              old='./assets/'+name
+              assert source.count(old)==1
+              source=source.replace(old,'./homepage-shell/assets/'+name)
+          old='href="data/homepage.json"'
+          assert source.count(old)==1
+          source=source.replace(old,'href="./homepage-shell/data/homepage.json"')
+          expected={'https://www.globalgrid2050.com/':(source.rstrip()+'\n').encode(),'https://ventusltd.github.io/satnav/scope/':Path('scope/index.html').read_bytes()}
+          expected.update({'https://globalgrid2050.com/homepage-shell/'+name:data for name,data in files.items()})
+          print('Owner pin',pin['commit'],'; retained links',len(set(before.links)),flush=True)
+          for attempt in range(12):
+              failures=[]
+              for url,data in expected.items():
+                  try:
+                      public=get(url+'?satnav_verify='+str(int(time.time())))
+                      if sha(public)!=sha(data):failures.append(url+' SHA256 mismatch')
+                  except Exception as e:failures.append(url+' '+str(e))
+              if not failures:
+                  print('PASS',len(expected),'exact public SHA256 comparisons; scope and complete homepage bundle',flush=True)
+                  break
+              print('Pending',attempt+1,failures,flush=True)
+              if attempt==11:raise SystemExit('Public verification failed')
+              time.sleep(12)
+          PY
+      - name: Record public verification result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status }}
+        run: |
+          if [ "$RESULT" = success ]; then state=success; else state=failure; fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state="$state" -f context=satnav/public-scope -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -f description="Exact public scope and pinned homepage comparison"
+
+END FILE
