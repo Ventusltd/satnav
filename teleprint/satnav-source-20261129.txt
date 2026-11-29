@@ -9871,3 +9871,832 @@ BEGIN FILE
 }
 
 END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/walk/gate/pilot/approach.osm
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 081dc58d6bca00024efbf4272ddb8fc2fb137d22
+UTF-8 BYTES 965 | PHYSICAL LINES 26
+==============================================================================
+BEGIN FILE
+<osm version="0.6" generator="Ventus synthetic gate pilot">
+  <node id="1" lat="51.4999281" lon="-1.5008658" version="1" />
+  <node id="2" lat="51.4999281" lon="-1.5006349" version="1" />
+  <node id="3" lat="51.4998742" lon="-1.5004906" version="1" />
+  <node id="4" lat="51.4998742" lon="-1.5002886" version="1" />
+  <node id="5" lat="51.4999281" lon="-1.5" version="1" />
+  <node id="6" lat="51.4999281" lon="-1.4997403" version="1" />
+  <node id="7" lat="51.5000539" lon="-1.5005772" version="1" />
+  <node id="8" lat="51.5000539" lon="-1.4997114" version="1" />
+  <way id="101" version="1">
+    <nd ref="1" />
+    <nd ref="2" />
+    <nd ref="3" />
+    <nd ref="4" />
+    <nd ref="5" />
+    <nd ref="6" />
+    <tag k="highway" v="residential" />
+    <tag k="name" v="Pilot approach" />
+  </way>
+  <way id="102" version="1">
+    <nd ref="7" />
+    <nd ref="8" />
+    <tag k="highway" v="residential" />
+    <tag k="name" v="Disconnected track" />
+  </way>
+</osm>
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/walk/gate/pilot/plan.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 1a864abebd779a5f935c926dc6fdfec05badfe52
+UTF-8 BYTES 812 | PHYSICAL LINES 46
+==============================================================================
+BEGIN FILE
+// Illustrative coordinates and opening, designed for replay. No surveyed access is asserted.
+export const pilot = {
+  "assetName": "Pilot asset",
+  "source": "Synthetic job plan, 28 November 2026",
+  "roadStart": [
+    -1.5008658,
+    51.4999281
+  ],
+  "gate": {
+    "id": "pilot-gate",
+    "name": "Pilot gate",
+    "agreed": true,
+    "locked": false,
+    "centre": [
+      -1.5,
+      51.5
+    ],
+    "roadside": [
+      -1.5,
+      51.4999281
+    ],
+    "fieldSide": [
+      -1.5,
+      51.5001258
+    ],
+    "widthM": 12
+  },
+  "fieldPins": [
+    {
+      "id": "turn",
+      "name": "Turning pin",
+      "coordinate": [
+        -1.5,
+        51.5002695
+      ]
+    },
+    {
+      "id": "asset",
+      "name": "Pilot asset",
+      "coordinate": [
+        -1.4995671,
+        51.5002695
+      ]
+    }
+  ]
+};
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/walk/gate/pilot/replay.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 019dc1f77f7d950885d56fff9e0ebc33e4701faf
+UTF-8 BYTES 1037 | PHYSICAL LINES 23
+==============================================================================
+BEGIN FILE
+import {createGateHandoff} from '../handoff.mjs';
+import {pilot} from './plan.mjs';
+
+// Off-site phone replay. Its fixes stay inside separate model instances.
+export function replayGateChecks(saved, maths, compass) {
+  const cases = [
+    ['8 m beside gate', [[-15,-8,4], [0,-8,4], [15,-8,4]]],
+    ['Through gate', [[0,-12,4], [0,0,4], [0,12,4]]],
+    ['Uncertain crossing', [[0,-12,4], [0,0,9], [0,12,4]]],
+  ];
+  return cases.map(([label, samples]) => {
+    const model = createGateHandoff(pilot, maths, compass);
+    model.setRoad(saved);
+    let result;
+    for (const [i, [east, north, accuracyM]] of samples.entries()) {
+      const across = maths.destinationPoint(...pilot.gate.centre, Math.abs(east) / 1000, east < 0 ? 270 : 90);
+      const [longitude, latitude] = maths.destinationPoint(...across, Math.abs(north) / 1000, north < 0 ? 180 : 0);
+      const timestampMs = 1000 + i * 1000;
+      result = model.locate({longitude, latitude, accuracyM, timestampMs}, timestampMs);
+    }
+    return {label, leg:result.leg};
+  });
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/walk/gate/pilot/road.json
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 6fd25ac2f28c7e888f10aacd0715a89e45e2fce2
+UTF-8 BYTES 1690 | PHYSICAL LINES 73
+==============================================================================
+BEGIN FILE
+{
+  "gateId": "pilot-gate",
+  "source": "OSRM 5.27.1",
+  "profile": "car.lua",
+  "sourceDate": "2026-11-28",
+  "input": "approach.osm",
+  "request": "/route/v1/driving/-1.5008658,51.4999281;-1.5,51.4999281?overview=full&geometries=geojson&steps=false",
+  "response": {
+    "code": "Ok",
+    "routes": [
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              -1.500866,
+              51.499928
+            ],
+            [
+              -1.500635,
+              51.499928
+            ],
+            [
+              -1.500491,
+              51.499874
+            ],
+            [
+              -1.500289,
+              51.499874
+            ],
+            [
+              -1.5,
+              51.499928
+            ]
+          ],
+          "type": "LineString"
+        },
+        "legs": [
+          {
+            "steps": [],
+            "summary": "",
+            "weight": 9,
+            "duration": 9,
+            "distance": 62.7
+          }
+        ],
+        "weight_name": "routability",
+        "weight": 9,
+        "duration": 9,
+        "distance": 62.7
+      }
+    ],
+    "waypoints": [
+      {
+        "hint": "AAAAgAEAAIAAAAAAFwAAAAAAAABdAAAAAAAAAHJlgEEAAAAAxnSBQgAAAAAXAAAAAAAAAF0AAAABAACAPhnp_5jTEQM-Gen_mNMRAwAArwWLf_oO",
+        "distance": 0,
+        "name": "Pilot approach",
+        "location": [
+          -1.500866,
+          51.499928
+        ]
+      },
+      {
+        "hint": "AAAAgAEAAIAeAAAAAAAAADwAAAAaAAAAsKunQQAAAAB4BCdC6oOQQR4AAAAAAAAAPAAAABoAAAABAACAoBzp_5jTEQOgHOn_mNMRAwMAnwSLf_oO",
+        "distance": 0,
+        "name": "Pilot approach",
+        "location": [
+          -1.5,
+          51.499928
+        ]
+      }
+    ]
+  }
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/walk/layers-browser.py
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB c7cebab75ce7adca9989ba7c282db39b884b535c
+UTF-8 BYTES 4206 | PHYSICAL LINES 79
+==============================================================================
+BEGIN FILE
+"""Exercise the actual field-map Layers control while direct guidance is active."""
+
+import os
+from pathlib import Path
+from runpy import run_path
+
+from playwright.sync_api import expect, sync_playwright
+
+compact = run_path(str(Path(__file__).resolve().parents[1] / 'compact-browser.py'))
+SITE = os.environ.get('WALK_TEST_URL', 'http://127.0.0.1:8873/atlas/v/satnav-walk-202611281345/')
+
+
+def check(browser, engine, width, height):
+    with browser.new_context(viewport={'width': width, 'height': height},
+                             is_mobile=True, has_touch=True) as context:
+        context.add_init_script(compact['GPS_SPY'])
+        page = context.new_page()
+        page.goto(SITE, wait_until='domcontentloaded', timeout=90000)
+        page.wait_for_function("""() => document.querySelector('#gridatlas-menu-bar') &&
+            document.querySelector('#satnav-compact')?.satnavSurvey?.getMap()?.getLayer('l-400') &&
+            document.querySelectorAll('#fs-curtain-keys input[data-layer-id]').length >= 40""",
+                               timeout=90000)
+        start = page.locator('#satnav-walk-start')
+        expect(start).to_be_visible()
+        gap = page.evaluate("""() => document.querySelector('#satnav-from').getBoundingClientRect().top
+            - document.querySelector('#gridatlas-menu-bar').getBoundingClientRect().bottom""")
+        assert gap >= 7, gap
+        page.locator('#satnav-to').tap()
+        target = compact['map_canvas_tap'](page)['coordinates']
+        start.tap()
+        page.evaluate('at => window.__lineGpsTest.emit(at, 4)', [target[0], target[1] - .00057])
+        guidance = page.locator('#satnav-walk-guidance')
+        expect(guidance).to_contain_text('Direct to pin')
+        expect(guidance).to_contain_text('° true')
+        before = guidance.inner_text()
+        button = page.locator('#gridatlas-dash-toggle')
+        panel = page.locator('#fs-curtain')
+        expect(button).to_have_attribute('aria-expanded', 'false')
+        button.tap()
+        expect(panel).to_be_visible()
+        expect(button).to_have_attribute('aria-expanded', 'true')
+        layer = panel.locator('input[data-layer-id="400"]')
+        source = page.locator('#scada-ui-container input[data-layer-id="400"]')
+        original = layer.is_checked()
+        layer.tap()
+        assert layer.is_checked() == source.is_checked() == (not original)
+        page.wait_for_function("""state => window.__GRIDATLAS_V9_MAP__.getLayoutProperty('l-400','visibility') === state""",
+                               arg='none' if original else 'visible')
+        page.evaluate('at => window.__lineGpsTest.emit(at, 4)', [target[0], target[1] - .00032])
+        expect(guidance).not_to_have_text(before)
+        expect(guidance).to_contain_text('° true')
+        button.tap()
+        expect(panel).to_be_hidden()
+        button.tap()
+        expect(panel).to_be_visible()
+        assert layer.is_checked() == (not original)
+        layer.tap()
+        page.wait_for_function("""state => window.__GRIDATLAS_V9_MAP__.getLayoutProperty('l-400','visibility') === state""",
+                               arg='visible' if original else 'none')
+        button.tap()
+        expect(panel).to_be_hidden()
+        page.locator('#satnav-walk-stop').tap()
+        expect(guidance).to_have_text('Walk stopped')
+        assert page.evaluate('window.__lineGpsTest.records') == {'starts': [1], 'stops': [1]}
+        print(f'{engine} {width}×{height}: {gap:g}px header gap, 400 kV switched both ways, '
+              'layer panel reopened, live guidance updated, one GPS watch started and cleared.', flush=True)
+
+
+if __name__ == '__main__':
+    with sync_playwright() as playwright:
+        for name in os.environ.get('LINE_TEST_BROWSERS', 'chromium,webkit').split(','):
+            options = {'args': ['--use-gl=angle', '--use-angle=swiftshader', '--enable-webgl',
+                                '--enable-unsafe-swiftshader']} if name == 'chromium' else {}
+            browser = getattr(playwright, name).launch(**options)
+            try:
+                for viewport in [(390, 664), (664, 390)]:
+                    check(browser, name, *viewport)
+            finally:
+                browser.close()
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/walk/local-distance-browser.py
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB c9a33846daae580f13670359ab6907dbb3a96cf3
+UTF-8 BYTES 5341 | PHYSICAL LINES 102
+==============================================================================
+BEGIN FILE
+"""Exercise the switch from the fictional entrance to a personal walk with synthetic GPS."""
+import functools
+import os
+import re
+import threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from runpy import run_path
+
+from playwright.sync_api import expect, sync_playwright
+
+HERE = Path(__file__).resolve().parent
+gate = run_path(str(HERE / 'gate/browser.py'))
+helpers = gate['HELPERS']
+tap = run_path(str(HERE.parent / 'pedestrian-pilot/bristol-browser.py'))['tap_endpoint']
+ENTRY = '/atlas/v/satnav-road-to-field-202611281800/'
+
+
+def check(browser, size, url):
+    with browser.new_context(viewport=dict(zip(('width', 'height'), size)), is_mobile=True, has_touch=True) as ctx:
+        ctx.add_init_script(helpers['GPS_SPY'])
+        ctx.route('**/*', functools.partial(gate['network'], host='127.0.0.1', broken_road=False))
+        page = ctx.new_page()
+        page.goto(url + '?pilot', wait_until='commit')
+        page.wait_for_function("window.__GRIDATLAS_V9_MAP__?.getLayer('l-sat') && document.querySelector('#satnav-start-field')", timeout=60_000)
+        sample = helpers['pins'](page, 3)
+        gps, local_to = page.evaluate("""() => {
+          const api = document.querySelector('#satnav-compact').satnavSurvey;
+          const turningPin = api.getPins()[1].coordinate;
+          return [77.84, 77.20].map(km => api.maths.destinationPoint(...turningPin, km, 85.1));
+        }""")
+        mode = page.locator('#satnav-walk-mode')
+        start = page.locator('#satnav-walk-start')
+        stop = page.locator('#satnav-walk-stop')
+        guide = page.locator('#satnav-walk-guidance')
+        start.tap()
+        helpers['emit_fix'](page, gps, 7)
+        helpers['measured'](page, gps)
+        tap(page, 'to', local_to)
+        expect(mode).to_have_value('direct')
+        local = helpers['pins'](page, 2)
+        assert local[0]['at'] == gps and local[0]['role'] == 'start-point'
+        assert helpers['surface_distance'](local[1]['at'], local_to) < 2
+        expect(guide).to_contain_text(re.compile(r'63[89] m to destination|64[012] m to destination'))
+        expect(guide).not_to_contain_text('Waypoint')
+        expect(page.locator('#satnav-status')).not_to_contain_text(' km')
+        assert page.evaluate('window.__lineGpsTest.records.starts') == [1]
+
+        # A waypoint explicitly chosen by the user must still be followed.
+        tap(page, 'add', sample[1]['at'])
+        personal = helpers['pins'](page, 3)
+        expect(guide).to_contain_text('straight to destination')
+        expect(guide).to_contain_text('77.84 km to waypoint')
+        expect(guide).to_contain_text('155.04 km remaining via pins')
+        mode.select_option('gate')
+        assert helpers['pins'](page, 3, personal) == sample
+        mode.select_option('direct')
+        assert helpers['pins'](page, 3, sample) == personal
+        expect(guide).to_contain_text('155.04 km remaining via pins')
+        page.locator('#satnav-undo').tap()
+        assert helpers['pins'](page, 2) == local
+        expect(guide).not_to_contain_text(' km')
+        stop.tap()
+        assert page.evaluate('window.__lineGpsTest.records') == {'starts': [1], 'stops': [1]}
+
+        # No location permission or GPS observation yet. Cancelling an edit
+        # leaves the replay visible. Committing a personal TO drops its pins.
+        page.reload(wait_until='commit')
+        page.wait_for_function("window.__GRIDATLAS_V9_MAP__?.getLayer('l-sat') && document.querySelector('#satnav-start-field')", timeout=60_000)
+        assert helpers['pins'](page, 3) == sample
+        page.locator('#satnav-to').tap()
+        page.locator('#satnav-to').tap()
+        assert helpers['pins'](page, 3) == sample
+        mode.select_option('direct')
+        assert helpers['pins'](page, 0) == []
+        mode.select_option('gate')
+        tap(page, 'to', local_to)
+        solo = helpers['pins'](page, 1)
+        assert solo[0]['role'] == 'destination-point'
+        start.tap()
+        helpers['emit_fix'](page, gps, 7)
+        helpers['measured'](page, gps)
+        assert helpers['pins'](page, 2)[0]['at'] == gps
+        expect(guide).to_contain_text('m to destination')
+        expect(guide).not_to_contain_text(' km')
+        stop.tap()
+        print(f'{browser.browser_type.name} {size}: local destination, intentional via, restored plan and fresh GPS passed', flush=True)
+
+
+if __name__ == '__main__':
+    with ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(gate['QuietHandler'], directory=gate['ROOT'])) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f'http://127.0.0.1:{server.server_port}' + os.environ.get('SATNAV_JOB_ENTRY', ENTRY)
+        with sync_playwright() as playwright:
+            for engine in os.environ.get('LINE_TEST_BROWSERS', 'chromium,webkit').split(','):
+                options = {'args': ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']} if engine == 'chromium' else {}
+                if engine == 'chromium' and os.environ.get('CHROMIUM_PATH'):
+                    options['executable_path'] = os.environ['CHROMIUM_PATH']
+                with getattr(playwright, engine).launch(**options) as browser:
+                    for size in ((390, 664), (664, 390)):
+                        check(browser, size, url)
+        server.shutdown()
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/walk/saved-plan-browser.py
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 3bc8a581c518b86823b9f10c0a4a4f3357b33f5a
+UTF-8 BYTES 7091 | PHYSICAL LINES 144
+==============================================================================
+BEGIN FILE
+"""Start the same walk from map taps, the device's saved plan and a native file import."""
+
+import json
+import math
+import os
+import re
+from pathlib import Path
+from runpy import run_path
+from tempfile import TemporaryDirectory
+
+from playwright.sync_api import expect, sync_playwright
+
+
+helpers = run_path(str(Path(__file__).resolve().parents[1] / "waypoint-browser.py"))
+SITE = os.environ.get("LINE_TEST_URL", "http://127.0.0.1:8873/atlas/v/satnav-walk-202611281345/")
+SURVEY = "document.querySelector('#satnav-compact').satnavSurvey"
+
+
+def open_map(page):
+    page.goto(SITE, wait_until="domcontentloaded")
+    page.wait_for_function("!!window.__GRIDATLAS_V9_MAP__?.getLayer('l-sat')", timeout=60000)
+    expect(page.locator("#satnav-walk-start")).to_be_visible(timeout=30000)
+    page.wait_for_function(SURVEY + ".getMap() === window.__GRIDATLAS_V9_MAP__")
+
+
+def disclosure(page, name):
+    summary = page.locator("summary").filter(has_text=re.compile(rf"^{re.escape(name)}$"))
+    area = summary.locator("..")
+    if not area.evaluate("el => el.open"):
+        summary.tap()
+    return area
+
+
+def direct(page, metres, bearing):
+    distances = "|".join(str(i) for i in range(metres - 2, metres + 3))
+    bearings = "|".join(str(i % 360) for i in range(bearing - 2, bearing + 3))
+    expect(page.locator("#satnav-walk-guidance")).to_have_text(
+        re.compile(rf"Direct to pin · (?:{distances}) m · (?:{bearings})° true")
+    )
+
+
+def feature(kind, coordinates, role, **properties):
+    return {"type": "Feature", "geometry": {"type": kind, "coordinates": coordinates},
+            "properties": {"satnavRole": role, **properties}}
+
+
+def check_browser(engine, name, width, height):
+    options = {"args": ["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader",
+                        "--enable-unsafe-swiftshader"]} if name == "chromium" else {}
+    # An ephemeral WebKit context discards its cache when its last tab closes.
+    with TemporaryDirectory() as profile, engine.launch_persistent_context(
+        profile, viewport={"width": width, "height": height}, is_mobile=True, has_touch=True, **options
+    ) as context:
+        context.add_init_script(helpers["GPS_SPY"])
+        page = context.new_page()
+        open_map(page)
+        page.evaluate("window.__GRIDATLAS_V9_MAP__.jumpTo({center:[-1.5,51.5],zoom:17}); void 0")
+        helpers["place"](page, "from", 16)
+        helpers["pins"](page, 1)
+        helpers["place"](page, "to", 9)
+        helpers["pins"](page, 2)
+        plan = page.evaluate(SURVEY + ".getEndpoints()")
+        start, end = plan
+        south = [end[0], end[1] - 63 / 111195]
+        start_button = page.get_by_role("button", name="Start walk", exact=True)
+        stop_button = page.get_by_role("button", name="Stop walk", exact=True)
+        start_button.tap()
+        helpers["emit_fix"](page, south, accuracy=4)
+        direct(page, 63, 0)
+
+        offline = disclosure(page, "Offline plan")
+        offline.get_by_role("button", name="Save plan", exact=True).tap()
+        expect(offline.get_by_role("status")).to_contain_text("Saved.", timeout=25000)
+        assert page.evaluate(SURVEY + ".getEndpoints()") == plan
+        stop_button.tap()
+        assert page.evaluate("window.__lineGpsTest.records") == {"starts": [1], "stops": [1]}
+
+        # Reopen the same address in this device context, with no in-memory plan.
+        page.close()
+        page = context.new_page()
+        open_map(page)
+        assert page.evaluate(SURVEY + ".getEndpoints()") == [None, None]
+        start_button = page.get_by_role("button", name="Start walk", exact=True)
+        stop_button = page.get_by_role("button", name="Stop walk", exact=True)
+        offline = disclosure(page, "Offline plan")
+        restore = offline.get_by_role("button", name="Use saved plan")
+        restore.tap()
+        expect(offline.get_by_role("status")).to_contain_text("Saved plan loaded · 2 pins")
+        assert page.evaluate(SURVEY + ".getEndpoints()") == plan
+        assert page.evaluate("window.__lineGpsTest.records.starts") == []
+        start_button.tap()
+        helpers["emit_fix"](page, south, accuracy=4)
+        direct(page, 63, 0)
+        helpers["emit_fix"](page, end, accuracy=4)
+        expect(page.locator("#satnav-walk-guidance")).to_contain_text("Arrived")
+
+        east = [end[0] + 100 / (111195 * math.cos(math.radians(end[1]))), end[1]]
+        record = [east[0] + .002, east[1] + .002]
+        data = {"type": "FeatureCollection", "features": [
+            feature("LineString", [start, east], "planned-route", name="Design walk"),
+            feature("Point", record, "walked-fix", accuracyM=4, timestampMs=1000),
+            feature("LineString", [south, record], "walked-track", accuracyM=[4, 4], timestampMs=[2000, 3000]),
+        ]}
+        layout = disclosure(page, "Layouts")
+        with page.expect_file_chooser() as picker:
+            layout.get_by_role("button", name="Import layout").tap()
+        picker.value.set_files({"name": "walk.geojson", "mimeType": "application/geo+json",
+                                "buffer": json.dumps(data).encode()})
+        expect(layout.get_by_role("status")).to_contain_text("1 design · 2 recorded")
+        expect(layout.get_by_role("combobox").locator("option")).to_have_text(["Design walk"])
+        assert page.evaluate(SURVEY + ".getEndpoints()") == plan
+        helpers["emit_fix"](page, end, accuracy=4)
+        expect(page.locator("#satnav-walk-guidance")).to_contain_text("Arrived")
+        layout.get_by_role("button", name="Use for walk").tap()
+        assert page.evaluate(SURVEY + ".getEndpoints()") == [start, east]
+        direct(page, 100, 90)
+        helpers["measured"](page, end)
+        assert page.evaluate("window.__lineGpsTest.records") == {"starts": [1], "stops": []}
+
+        stop_button.tap()
+        start_button.tap()
+        helpers["emit_fix"](page, end, accuracy=4)
+        direct(page, 100, 90)
+        restore.tap()
+        expect(page.locator("#satnav-walk-guidance")).to_contain_text("Arrived")
+        assert page.evaluate(SURVEY + ".getEndpoints()") == plan
+        helpers["measured"](page, end)
+        offline.get_by_role("button", name="Forget saved plan").tap()
+        expect(offline.get_by_role("status")).to_contain_text("removed")
+        restore.tap()
+        expect(offline.get_by_role("status")).to_contain_text("No saved plan")
+        assert page.evaluate(SURVEY + ".getEndpoints()") == plan
+        stop_button.tap()
+        assert page.evaluate("window.__lineGpsTest.records") == {"starts": [1, 2], "stops": [1, 2]}
+        print(f"{name} {width}×{height}: hand-placed, restored and imported starts passed; "
+              "old arrival replaced by 100 m east; recorded features excluded; all watches cleared.", flush=True)
+
+
+if __name__ == "__main__":
+    with sync_playwright() as driver:
+        for engine in os.environ.get("LINE_TEST_BROWSERS", "chromium,webkit").split(","):
+            engine = engine.strip()
+            for size in [(390, 664), (664, 390)]:
+                check_browser(getattr(driver, engine), engine, *size)
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/waypoint-browser.py
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 8425b267a7ce5acbc7023fe5e943cddef2ad6681
+UTF-8 BYTES 12454 | PHYSICAL LINES 256
+==============================================================================
+BEGIN FILE
+"""Touch and GPS regression for the composed GridAtlas waypoint map."""
+
+import math
+import os
+import re
+from pathlib import Path
+from runpy import run_path
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeout, expect, sync_playwright
+
+
+# V1 and V2 use the same geolocation contract and independent distance oracle.
+compact = run_path(str(Path(__file__).with_name('compact-browser.py')))
+GPS_SPY = compact['GPS_SPY'] + ''';
+(() => {
+  const gps = navigator.geolocation;
+  const watch = gps.watchPosition.bind(gps);
+  let lastHandler;
+  gps.watchPosition = (success, error, options) => {
+    lastHandler = success;
+    return watch(success, error, options);
+  };
+  // A browser may deliver an already-queued callback after clearWatch.
+  window.__waypointSample = ([longitude, latitude], heading, speed) => lastHandler({
+    coords:{longitude, latitude, accuracy:5, heading, speed}, timestamp:Date.now()
+  });
+})()'''
+surface_distance = compact['surface_distance']
+SITE = os.environ.get('LINE_TEST_URL', 'http://127.0.0.1:8873/atlas/v/satnav-waypoints-202611281300/')
+PLANNED = 'gridatlas-satnav-waypoints'
+POSITION = 'gridatlas-satnav-position'
+
+READ_PINS = '''({source, count, previous}) => {
+  const data = window.__GRIDATLAS_V9_MAP__.getSource(source)?.serialize()?.data;
+  if (!Array.isArray(data?.features)) return null;
+  const points = data.features.filter(f => f.geometry.type === 'Point' &&
+    ['start-point', 'waypoint', 'destination-point'].includes(f.properties.role));
+  const pins = points.map(f => ({id:f.properties.pinId, role:f.properties.role, at:f.geometry.coordinates}));
+  if (count != null && pins.length !== count) return null;
+  if (previous && JSON.stringify(previous) === JSON.stringify(pins)) return null;
+  return pins;
+}'''
+
+
+def pins(page, count=None, previous=None):
+    try:
+        return page.wait_for_function(READ_PINS, arg={'source': PLANNED, 'count': count,
+                                      'previous': previous}, timeout=10000).json_value()
+    except PlaywrightTimeout as error:
+        observed = page.evaluate(READ_PINS, {'source': PLANNED})
+        status = page.locator('#satnav-status').inner_text()
+        raise AssertionError(f'Expected {count} pins, saw {observed}. Map status {status!r}') from error
+
+
+def clear_map_pixel(page, cell, used=()):
+    """Find a visible canvas pixel near the chosen grid cell, outside controls."""
+    return page.wait_for_function('''({cell,used}) => {
+      const map = window.__GRIDATLAS_V9_MAP__;
+      if (map.isMoving()) return null;
+      const canvas = map.getCanvas(), rect = canvas.getBoundingClientRect();
+      const xs = [.22, .32, .42, .52, .62, .72, .82, .91], ys = [.48, .58, .68, .78, .88];
+      const preferred = [xs[cell % xs.length], ys[Math.floor(cell / xs.length) % ys.length]];
+      const candidates = xs.flatMap(x => ys.map(y => [x,y]));
+      candidates.sort((a,b) => Math.hypot(a[0]-preferred[0],a[1]-preferred[1]) -
+                                  Math.hypot(b[0]-preferred[0],b[1]-preferred[1]));
+      for (const [fx,fy] of candidates) {
+        const x = Math.round(rect.left + rect.width*fx), y = Math.round(rect.top + rect.height*fy);
+        if (used.some(([px,py]) => Math.hypot(px-x,py-y) < 8)) continue;
+        const previous = used[used.length-1];
+        if (previous && Math.hypot(previous[0]-x,previous[1]-y) < 90) continue;
+        if (document.elementFromPoint(x,y) === canvas) {
+          return {x,y,at:map.unproject([x-rect.left,y-rect.top]).toArray()};
+        }
+      }
+      return null;
+    }''', arg={'cell':cell, 'used':used}, timeout=15000).json_value()
+
+
+def place(page, control, cell, used=None):
+    page.locator('#satnav-' + control).tap()
+    pixel = clear_map_pixel(page, cell, used or ())
+    page.touchscreen.tap(pixel['x'], pixel['y'])
+    if used is not None:
+        used.append([pixel['x'], pixel['y']])
+    return pixel['at']
+
+
+def emit_fix(page, at, accuracy=5, age=0):
+    page.evaluate('args => window.__lineGpsTest.emit(...args)', [at, accuracy, age])
+
+
+def measured(page, at):
+    page.wait_for_function('''({source,at,missing}) => {
+      const features = window.__GRIDATLAS_V9_MAP__.getSource(source)?.serialize()?.data?.features;
+      if (!Array.isArray(features)) return false;
+      const fix = features.find(f => f.properties.role === 'measured-gps');
+      const ring = features.some(f => f.properties.role === 'gps-accuracy');
+      return missing ? !fix && !ring : ring && JSON.stringify(fix?.geometry.coordinates) === JSON.stringify(at);
+    }''', arg={'source': POSITION, 'at': at, 'missing': at is None}, timeout=10000)
+
+
+def check_bearing(page, planned, at):
+    page.evaluate('at => window.__waypointSample(at, 77, 1.3)', at)
+    expect(page.locator('#satnav-status')).to_contain_text('GPS course 77°')
+    guide = page.locator('#satnav-guide')
+    expect(guide).to_contain_text('remaining')
+    match = re.search(r'Pin (\d+) · (\d+) m · (\d+)° true', guide.inner_text())
+    assert match, guide.inner_text()
+    index, metres, degrees = map(int, match.groups())
+    end = planned[index - 1]['at']
+    lon1, lat1, lon2, lat2 = map(math.radians, [*at, *end])
+    east = math.sin(lon2 - lon1) * math.cos(lat2)
+    north = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(lon2 - lon1)
+    expected = math.degrees(math.atan2(east, north)) % 360
+    assert abs((degrees - expected + 180) % 360 - 180) <= 1
+    assert abs(surface_distance(at, end) - metres) < 2
+    page.evaluate('at => window.__waypointSample(at, 77, 0)', at)
+    expect(page.locator('#satnav-status')).not_to_contain_text('GPS course')
+
+
+def check_map_gestures(page, expected):
+    map_object = 'window.__GRIDATLAS_V9_MAP__'
+    assert page.evaluate(f'{map_object}.dragPan.isEnabled() && {map_object}.touchZoomRotate.isEnabled()')
+    pixel = clear_map_pixel(page, 13)
+    centre = page.evaluate(f'{map_object}.getCenter().toArray()')
+    page.mouse.move(pixel['x'], pixel['y'])
+    page.mouse.down()
+    page.mouse.move(pixel['x'] - 40, pixel['y'] - 16, steps=5)
+    page.mouse.up()
+    page.wait_for_function('at => !window.__GRIDATLAS_V9_MAP__.isMoving() && Math.abs(window.__GRIDATLAS_V9_MAP__.getCenter().lng-at[0])>1e-6', arg=centre)
+    assert pins(page, len(expected)) == expected
+
+
+def check_browser(browser, name, width, height):
+    with browser.new_context(viewport={'width': width, 'height': height},
+                             is_mobile=True, has_touch=True) as context:
+        context.add_init_script(GPS_SPY)
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(SITE, wait_until='domcontentloaded')
+        page.wait_for_function("window.__GRIDATLAS_V9_MAP__?.getLayer('l-sat')", timeout=60000)
+        expect(page.locator('#satnav-from')).to_be_enabled(timeout=45000)
+        assert page.evaluate('window.__lineGpsTest.records.starts') == []
+        canvas = page.locator('#map canvas.maplibregl-canvas').first.bounding_box()
+        assert canvas and canvas['width'] * canvas['height'] >= width * height * .85
+        page.evaluate('() => { window.__GRIDATLAS_V9_MAP__.jumpTo({center:[-1.50,51.50],zoom:17}); }')
+
+        first = place(page, 'from', 16)
+        last = place(page, 'to', 9)
+        original = pins(page, 2)
+        assert [p['role'] for p in original] == ['start-point', 'destination-point']
+        assert surface_distance(first, original[0]['at']) < 2
+        assert surface_distance(last, original[-1]['at']) < 2
+
+        page.locator('#satnav-location').tap()
+        page.evaluate('window.__lineGpsTest.deny()')
+        assert pins(page, 2) == original
+        page.locator('#satnav-location').tap()
+        gps_start = [first[0] + .0003, first[1] + .0002]
+        emit_fix(page, gps_start)
+        measured(page, gps_start)
+        assert pins(page, 2) == original, 'Start GPS replaced the planned FROM'
+        manual = place(page, 'from', 14)
+        current = pins(page, 2)
+        assert surface_distance(manual, current[0]['at']) < 2
+        assert current[-1] == original[-1]
+        check_bearing(page, current, [manual[0] + .001, manual[1] + .001])
+
+        # Each point uses an actual tap on the canvas. TO must stay at the end.
+        tapped = []
+        for i in range(12):
+            before = current
+            coordinate = place(page, 'add', i, tapped)
+            current = pins(page, len(before) + 1)
+            assert current[:-2] == before[:-1] and current[-1] == before[-1]
+            assert current[-2]['role'] == 'waypoint'
+            assert surface_distance(coordinate, current[-2]['at']) < 2
+        assert len({p['id'] for p in current}) == len(current)
+        page.locator('#satnav-undo').tap()
+        assert pins(page, len(before)) == before
+
+        # A pin dropped at the measured fix remains fixed when the walker moves.
+        at = [first[0] + .00013, first[1] + .00011]
+        emit_fix(page, at)
+        measured(page, at)
+        page.locator('#satnav-add').tap()
+        page.locator('#satnav-use-fix').tap()
+        current = pins(page, len(before) + 1)
+        assert current[-2]['at'] == at
+        moved = [at[0] + .00018, at[1]]
+        emit_fix(page, moved)
+        measured(page, moved)
+        assert pins(page, len(current)) == current
+
+        # Replacing an endpoint preserves the IDs and positions of all other pins.
+        previous = current
+        endpoint = place(page, 'to', 17)
+        current = pins(page, len(previous), previous)
+        assert current[:-1] == previous[:-1] and current[-1]['id'] == previous[-1]['id']
+        assert surface_distance(endpoint, current[-1]['at']) < 2
+        page.locator('#satnav-undo').tap()
+        assert pins(page, len(previous), current) == previous
+
+        # Editing, reordering and removing are exercised through the on-map editor.
+        current = previous
+        page.locator('#satnav-edit').tap()
+        selected = page.locator('#satnav-selected')
+        number = int(re.search(r'Pin (\d+) of', selected.inner_text()).group(1))
+        for _ in range(abs(5 - number)):
+            page.locator('#satnav-next' if number < 5 else '#satnav-prev').tap()
+        expect(selected).to_contain_text('Pin 5 of')
+        expect(page.locator('#satnav-earlier')).to_be_enabled()
+        before_ids = [p['id'] for p in current]
+        page.locator('#satnav-earlier').tap()
+        reordered = pins(page, len(current), current)
+        after_ids = [p['id'] for p in reordered]
+        assert sorted(after_ids) == sorted(before_ids)
+        assert sum(a != b for a, b in zip(before_ids, after_ids)) == 2
+        page.locator('#satnav-undo').tap()
+        assert pins(page, len(current), reordered) == current
+        if not page.locator('#satnav-remove').is_visible():
+            page.locator('#satnav-edit').tap()
+        page.locator('#satnav-remove').tap()
+        removed = pins(page, len(current) - 1)
+        assert len(set(before_ids) - {p['id'] for p in removed}) == 1
+        page.locator('#satnav-undo').tap()
+        assert pins(page, len(current)) == current
+        if page.locator('#satnav-remove').is_visible():
+            page.locator('#satnav-edit').tap()
+        check_map_gestures(page, current)
+
+        assert page.evaluate('window.__lineGpsTest.records') == {'starts':[1, 2], 'stops':[1]}
+        emit_fix(page, moved, age=15000)
+        measured(page, None)
+        assert pins(page, len(current)) == current
+        page.locator('#satnav-stop').tap()
+        assert page.evaluate('window.__lineGpsTest.records.stops') == [1, 2]
+        page.evaluate('at => window.__waypointSample(at, 77, 1.3)', at)
+        measured(page, None)
+        assert not errors, errors
+        print(f'{name} {width}x{height}: 14 ordered map pins, undo, edit, GPS, pan and Stop passed', flush=True)
+
+
+if __name__ == '__main__':
+    with sync_playwright() as playwright:
+        for engine in os.environ.get('LINE_TEST_BROWSERS', 'chromium,webkit').split(','):
+            engine = engine.strip()
+            options = {'args': ['--enable-webgl', '--use-gl=angle', '--use-angle=swiftshader',
+                                '--enable-unsafe-swiftshader']} if engine == 'chromium' else {}
+            browser = getattr(playwright, engine).launch(**options)
+            try:
+                for size in [(390, 664), (664, 390)]:
+                    check_browser(browser, engine, *size)
+            finally:
+                browser.close()
+
+END FILE
