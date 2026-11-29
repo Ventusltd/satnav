@@ -2475,3 +2475,1021 @@ void async function () {
 }().catch(error => console.error('SatNav walking controls failed',error));
 
 END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/atlas/modules/202611281342-satnav-layers.js
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 6cf5a542ec457d17d8e066b7b7f71dc59806d0c3
+UTF-8 BYTES 3237 | PHYSICAL LINES 60
+==============================================================================
+BEGIN FILE
+/* The field map covers the ordinary dashboard. Keep its Layers button and expose
+ * the engine's original, synchronised layer controls above the map. */
+(() => {
+  const root = document.documentElement;
+
+  function mount() {
+    const toggle = document.getElementById('gridatlas-dash-toggle');
+    const dashboard = document.querySelector('.scada-wrapper');
+    const curtain = document.getElementById('fs-curtain');
+    if (!toggle || !dashboard || !curtain || !document.getElementById('satnav-compact')) return false;
+
+    const style = document.createElement('style');
+    style.textContent = `
+      html.satnav-field-layers body:not(.fs-active) .scada-wrapper { display:none!important }
+      html.satnav-field-layers #fs-curtain {
+        display:none!important; position:fixed; top:auto; left:auto;
+        right:max(8px,env(safe-area-inset-right)); bottom:calc(max(12px,env(safe-area-inset-bottom)) + 52px);
+        width:min(380px,calc(100% - max(8px,env(safe-area-inset-left)) - max(8px,env(safe-area-inset-right))));
+        max-height:calc(100dvh - max(var(--gridatlas-menu-bar-clear,42px),env(safe-area-inset-top)) - max(12px,env(safe-area-inset-bottom)) - 60px);
+        padding:10px 12px; overflow:auto; overscroll-behavior:contain;
+        transform:none; transition:none; z-index:10042; border:1px solid #367078; border-radius:6px; background:#081820fa;
+      }
+      html.satnav-field-layers.satnav-layers-open #fs-curtain { display:block!important }
+      html.satnav-field-layers #fs-curtain .key-item { min-height:44px; box-sizing:border-box; align-items:center }
+      html.satnav-field-layers #gridatlas-dash-toggle {
+        right:max(12px,env(safe-area-inset-right)); bottom:max(12px,env(safe-area-inset-bottom)); min-height:44px; z-index:10043;
+      }`;
+    document.head.append(style);
+    root.classList.add('satnav-field-layers');
+    toggle.setAttribute('aria-controls', curtain.id);
+    function reflect() {
+      const fullscreen = document.fullscreenElement || document.webkitFullscreenElement ||
+        document.body.classList.contains('fs-active');
+      const open = fullscreen ? curtain.classList.contains('curtain-open') :
+        dashboard.dataset.gridatlasCollapsed !== '1';
+      root.classList.toggle('satnav-layers-open', open);
+      toggle.setAttribute('aria-expanded', String(open));
+    }
+    const changes = new MutationObserver(reflect);
+    changes.observe(dashboard, {attributes:true, attributeFilter:['data-gridatlas-collapsed']});
+    changes.observe(curtain, {attributes:true, attributeFilter:['class']});
+    changes.observe(document.body, {attributes:true, attributeFilter:['class']});
+    document.addEventListener('fullscreenchange', reflect);
+    document.addEventListener('webkitfullscreenchange', reflect);
+    curtain.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && toggle.getAttribute('aria-expanded') === 'true') {
+        event.preventDefault();
+        toggle.click();
+        toggle.focus();
+      }
+    });
+    reflect();
+    return true;
+  }
+
+  if (!mount()) {
+    const pending = new MutationObserver(() => { if (mount()) pending.disconnect(); });
+    pending.observe(document.documentElement, {childList:true, subtree:true});
+  }
+})();
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/atlas/modules/202611242030-satnav-origin-focus.js
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 016d61536430e4d08b082d7c92713e219844532c
+UTF-8 BYTES 10532 | PHYSICAL LINES 169
+==============================================================================
+BEGIN FILE
+/* GridAtlas V9.195 candidate: asset-first VICINITY focus.
+ * Adds a single browseable source-backed asset card without changing the V9.194
+ * engine, its 30/30/30 caps, 5/10/20 km calculations or the canonical MAP.
+ * Layout Sandbox is closed and suppressed only while Project vicinity is active.
+ */
+(()=>{'use strict';
+ const W=window,D=document,ROOT=D.documentElement;
+ const module=()=>W.__GRIDATLAS_MODULES__?.ukOfftakers;
+ const map=()=>W.__GRIDATLAS_V9_MAP__;
+ const id='gridatlas-vicinity-focus-style';
+ if(!D.getElementById(id)){
+   const css=D.createElement('style');css.id=id;
+   css.textContent=`html[data-vicinity-focus="on"] #gridatlas-sld-panel{display:none!important}
+   [data-vicinity-focus-card]{border:1px solid #367078;border-radius:5px;background:#06151b;padding:10px;margin:7px 0;line-height:1.55;max-width:100%;box-sizing:border-box}
+   [data-vicinity-focus-title]{font:600 15px/1.4 monospace;color:#c3f5f1;overflow-wrap:anywhere}
+   [data-vicinity-focus-row]{display:flex;gap:8px;justify-content:space-between;border-bottom:1px solid #17383b;padding:4px 0;align-items:baseline}
+   [data-vicinity-focus-row]>span:first-child{color:#9badb2;flex:0 0 34%}
+   [data-vicinity-focus-row]>span:last-child{color:#e7f4ef;flex:1;text-align:right;overflow-wrap:anywhere}
+   [data-vicinity-browse-toggle]{display:block;min-height:44px;width:100%;background:#07191f;color:#a6e9e3;border:1px solid #367078;border-radius:4px;margin:4px 0 8px;padding:8px;cursor:pointer;text-align:left;font:12px monospace}`;
+   D.head.appendChild(css);
+ }
+ let active=null,observing=null,mapBound=null,shutdown=false;
+ const fmt=n=>Number.isFinite(+n)?Number(n).toLocaleString('en-GB',{maximumFractionDigits:2}):'not stated';
+ const safely=v=>v==null||v===''?'not stated':String(v).slice(0,200);
+ const label=(p,txt,attr)=>{const e=D.createElement('div');if(attr)e.dataset[attr]='';e.textContent=txt;p.appendChild(e);return e};
+ const asset=(card)=>{
+   const s=card.swipe;if(!s)return null;
+   if(card.__vicFocus?.origin){
+     const p=card.r?.p||{};
+     return{title:card.r?.n||'Selected REPD project',kind:p.repd_ref?'REPD project (origin)':'Chosen source point (origin)',
+       source:p.repd_ref?'REPD source point; entrance and connection unverified':'Explicit '+(p.origin_kind||'map')+' point; no asset identity inferred',
+       rows:[['Distance','0 km straight line (origin)'],[p.repd_ref?'REPD reference':'Asset identity',p.repd_ref?safely(p.repd_ref):'not asserted'],
+         ['Technology',safely(p.technology)],['Registered capacity',p.capacity_mw>0?fmt(p.capacity_mw)+' MW':'MW not stated']],
+       index:'origin',count:s.entries?.length||0};
+   }
+   if(!s.entries?.length)return null;
+   const r=s.entries[s.index],position=s.entries.slice(0,s.index).filter(x=>x.tab===r.tab).length;
+   const rows=[['Distance',fmt(r.km)+' km straight line']];
+   let title=r.name,kind='Asset',source='',record;
+   if(r.tab==='s'){
+     kind='Substation';record=card.k?.[position];
+     if(record){title=record.name||title;rows.push(['Voltage',fmt(record.kv)+' kV']);if(record.operator)rows.push(['Operator',safely(record.operator)]);}
+     source='Map substation register / OpenStreetMap, ODbL';
+   }else if(r.tab==='r'){
+     kind='REPD project';record=card.P?.[position]?.parts?.[0];
+     if(record){title=record.name||title;rows.push(['Technology',safely(record.raw_tech||record.tech)]);rows.push(['Status',safely(record.status)]);rows.push(['Registered capacity',record.capacity>0?fmt(record.capacity)+' MW':'MW not stated']);if(card.P[position].parts.length>1)rows.push(['Shared site',card.P[position].parts.length+' registered projects']);}
+     source='REPD map register, DESNZ; exact-source details via existing REPD tab';
+   }else if(r.tab==='v'){
+     kind='Conventional power site';record=card.cv?.[position]?.q;
+     if(record){title=record.n||title;rows.push(['Operator',safely(record.op)]);rows.push(['Fuel / technology',[record.f,record.te].filter(Boolean).join(' / ')||'not stated']);rows.push(['Status',safely(record.st)]);rows.push(['Installed capacity',record.mw>0?fmt(record.mw)+' MW':'MW not stated']);}
+     source='Conventional power open register; see detailed source in existing tab';
+   }
+   return{title,kind,source,rows,index:s.index+1,count:s.entries.length};
+ };
+ function render(card){
+   if(active!==card||!card.isConnected||!card.__vicFocus)return;
+   const ui=card.__vicFocus,a=asset(card);
+   const signature=a?JSON.stringify(a):'empty';
+   if(ui.signature===signature)return;ui.signature=signature;
+   const box=ui.box;box.textContent='';
+   if(!a){label(box,'Loading nearby substations, REPD projects and power stations.','vicinityFocusTitle');return;}
+   label(box,a.kind+' | '+a.index+' of '+a.count,'vicinityFocusKind');
+   label(box,a.title,'vicinityFocusTitle').setAttribute('data-vicinity-focus-title','');
+   for(const [key,value] of a.rows){const row=D.createElement('div');row.setAttribute('data-vicinity-focus-row','');const l=D.createElement('span'),v=D.createElement('span');l.textContent=key;v.textContent=safely(value);row.append(l,v);box.appendChild(row)}
+   label(box,'Source: '+a.source,'vicinityFocusSource').style.cssText='padding-top:7px;color:#9aabb0;font-size:10px';
+   label(box,'Screening only: proximity does not establish a grid connection, route, capacity or headroom.','vicinityFocusCaveat').style.cssText='padding-top:6px;color:#adc4c7;font-size:10px';
+ }
+ function navigate(card,type,rank){
+   const s=card.swipe;if(!s||!s.entries?.length)return false;
+   let count=0,target=-1;
+   for(let i=0;i<s.entries.length;i++)if(s.entries[i].tab===type){if(count===rank){target=i;break;}count++}
+   if(target<0)return false;
+   card.__vicFocus.origin=false;s.label.style.visibility='';
+   s.index=(target+s.entries.length-1)%s.entries.length;
+   s.next.click();render(card);
+   return true;
+ }
+ function install(card){
+   if(card.__vicFocus)return;
+   const s=card.swipe;if(!s)return;
+   // Keep map and asset foreground; the old four tabs and full listings remain
+   // available from the secondary Browse sets control.
+   const nav=s.prev.parentElement;
+   card.head.insertBefore(nav,card.tl);
+   const panel=D.createElement('div');panel.setAttribute('data-vicinity-focus-card','');
+   panel.setAttribute('role','group');panel.setAttribute('aria-label','Selected vicinity asset');
+   card.head.insertBefore(panel,card.tl);
+   const more=D.createElement('button');more.type='button';more.setAttribute('data-vicinity-browse-toggle','');more.textContent='Browse nearby sets and full records +';
+   more.setAttribute('aria-expanded','false');card.head.insertBefore(more,card.tl);
+   const groups=[card.tl,card.pn,card.csv];
+   groups.forEach(g=>{g.style.display='none'});
+   more.addEventListener('click',()=>{const open=more.getAttribute('aria-expanded')!=='true';more.setAttribute('aria-expanded',String(open));more.textContent=open?'Hide nearby sets -':'Browse nearby sets and full records +';groups.forEach(g=>g.style.display=open?'':'none')});
+   card.d.open=false;card.d.querySelector('summary')?.setAttribute('title','Show 5/10/20 km area analysis');
+   card.setAttribute('aria-label','Project vicinity asset browser');
+   card.__vicFocus={box:panel,more,signature:null,origin:!s.marker};
+   // The first card is always the clicked PipelineNews project; the 90
+   // neighbouring locations start only after the first left/right movement.
+   s.label.style.visibility=card.__vicFocus.origin?'hidden':'';
+   for(const [button,direction] of [[s.next,1],[s.prev,-1]]){
+     button.addEventListener('click',()=>{
+       if(!card.__vicFocus?.origin||!s.entries.length)return;
+       card.__vicFocus.origin=false;
+       s.index=direction===1?s.entries.length-1:0;
+       s.label.style.visibility='';
+     },true);
+   }
+   let touchOrigin=null;
+   card.addEventListener('touchstart',e=>{if(e.touches.length===1)touchOrigin={x:e.touches[0].clientX,y:e.touches[0].clientY}},{passive:true,capture:true});
+   card.addEventListener('touchend',e=>{
+     if(!card.__vicFocus?.origin||!s.entries.length||!touchOrigin||!e.changedTouches.length)return;
+     const x=e.changedTouches[0].clientX-touchOrigin.x,y=e.changedTouches[0].clientY-touchOrigin.y;
+     touchOrigin=null;
+     if(Math.abs(x)>54&&Math.abs(x)>1.5*Math.abs(y)){
+       card.__vicFocus.origin=false;
+       s.index=x<0?s.entries.length-1:0;
+       s.label.style.visibility='';
+     }
+   },{passive:true,capture:true});
+   card.addEventListener('click',e=>{
+     if(!card.__vicFocus||!card.isConnected)return;
+     const row=e.target.closest('[data-offtakers-row]');
+     if(!row||!card.contains(row)||!['s','r','v'].includes(card.tab))return;
+     const rank=Number(row.dataset.offtakersRow);
+     if(!Number.isInteger(rank)||rank<0)return;
+     if(navigate(card,card.tab,rank)){e.preventDefault();e.stopImmediatePropagation();if(more.getAttribute('aria-expanded')==='true')more.click()}
+   },true);
+   const watch=new MutationObserver(()=>render(card));watch.observe(s.label,{childList:true,characterData:true,subtree:true});
+   observing?.disconnect();observing=watch;
+   render(card);
+ }
+ function sync(){
+   if(shutdown)return;
+   const card=module()?.state?.pp;
+   const focused=!!(card?.project&&card.isConnected&&card.swipe);
+   if(!focused){
+     if(active){observing?.disconnect();observing=null;active=null}
+     ROOT.removeAttribute('data-vicinity-focus');return;
+   }
+   ROOT.setAttribute('data-vicinity-focus','on');
+   if(card!==active){
+     active=card;
+     // Stop the unrelated layout calculation panel taking over the screen.
+     const close=D.querySelector('#gridatlas-sld-panel .sld-close');
+     if(close)try{close.click()}catch(_){}
+     install(card);
+   }
+   render(card);
+   const m=map();
+   if(m&&m!==mapBound&&typeof m.on==='function'){
+     mapBound=m;
+     m.on('click',e=>{
+       const c=active;
+       if(!c?.project||!c.isConnected)return;
+       const layer='gridatlas-offtakers-neon-dc-node';
+       try{
+         if(!m.getLayer(layer))return;
+         const features=m.queryRenderedFeatures(e.point,{layers:[layer]});
+         const key=features?.[0]?.properties?.id;
+         const hit=/^([srv])(\d+)$/.exec(String(key||''));
+         if(hit){navigate(c,hit[1],Number(hit[2]));e.preventDefault?.()}
+       }catch(_){}
+     });
+   }
+ }
+ const timer=setInterval(sync,250);
+ D.addEventListener('visibilitychange',sync);
+ W.addEventListener('pagehide',()=>{shutdown=true;clearInterval(timer);observing?.disconnect();ROOT.removeAttribute('data-vicinity-focus')},{once:true});
+ sync();
+})();
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/atlas/modules/202611222000-vicinity-entry.js
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 7a2e7b36ec2202f130dcc0b3d09e45ee5b2c4ee1
+UTF-8 BYTES 2939 | PHYSICAL LINES 28
+==============================================================================
+BEGIN FILE
+/* GridAtlas V9.194 additive PipelineNews MAP VICINITY button. Journey remains discontinued. */
+(function launcher(){
+ 'use strict';
+ const W=window,D=document,q=new URLSearchParams(W.location.search);
+ const ref=q.get('repd_ref'),latitude=q.get('latitude'),longitude=q.get('longitude');
+ if(!/^[1-9]\d{0,11}$/.test(ref||'')||!latitude?.trim()||!longitude?.trim())return;
+ if(['repd_ref','latitude','longitude'].some(k=>q.getAll(k).length!==1))return;
+ const lat=Number(latitude),lon=Number(longitude);
+ if(!Number.isFinite(lat)||!Number.isFinite(lon)||lon<-11||lon>3||lat<49.5||lat>61.5)return;
+ const origin={repdRef:ref,at:[lon,lat],name:(q.get('project')||q.get('name')||'REPD '+ref).slice(0,180),technology:(q.get('technology')||'').slice(0,80)};
+ let button,attempts=0;
+ function position(){ const stack=D.querySelector('.map-controls');if(stack&&button?.isConnected)stack.removeAttribute('data-gridatlas-menu-emptied');const layers=D.getElementById('gridatlas-dash-toggle');if(layers){if(stack&&layers.parentElement!==stack)stack.appendChild(layers);layers.style.setProperty('z-index','2147483000','important');layers.style.setProperty('pointer-events','auto','important');} }
+ function mount(){
+   if(button?.isConnected)return true;
+   const map=W.__GRIDATLAS_V9_MAP__,engine=W.__GRIDATLAS_MODULES__?.ukOfftakers;
+   const stack=D.querySelector('.map-controls');if(!map?.getContainer||!stack||!engine?.openProjectVicinity)return false;
+   button=D.createElement('button');button.id='gridatlas-pipeline-vicinity-button';button.type='button';
+   button.textContent='◎ VICINITY';button.title='Explore the nearest 30 substations, 30 REPD sites and 30 conventional power sites';
+   button.setAttribute('aria-label','Open project vicinity screening');
+   button.style.cssText='min-height:44px;min-width:118px;padding:8px 10px;border:1px solid #367078;border-radius:5px;background:#071b21;color:#8de5dc;font:12px monospace;letter-spacing:.04em;cursor:pointer;touch-action:manipulation';
+   for(const type of ['click','pointerdown','mousedown','touchstart','dblclick'])button.addEventListener(type,event=>event.stopPropagation());
+   button.addEventListener('click',()=>{if(!engine.openProjectVicinity(origin)){button.textContent='NOT READY';button.setAttribute('aria-label','Vicinity engine not ready');setTimeout(()=>{if(button?.isConnected){button.textContent='◎ VICINITY';button.setAttribute('aria-label','Open project vicinity screening')}},2500)}});
+   const holder=D.createElement('div');holder.id='gridatlas-pipeline-vicinity-holder';holder.style.cssText='display:flex;align-items:center;position:relative;z-index:21;padding:0;pointer-events:auto';holder.appendChild(button);const tray=D.getElementById('gridatlas-mobile-tray');stack.insertBefore(holder,tray?tray.nextSibling:stack.firstChild);position();
+   return true;
+ }
+ const timer=setInterval(()=>{if(mount()||++attempts>160)clearInterval(timer)},250);
+ mount();
+})();
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/atlas/modules/202611222343-vicinity-controls-rescue.js
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 1ec6d6807561950e8e203199461b69864186250c
+UTF-8 BYTES 7367 | PHYSICAL LINES 131
+==============================================================================
+BEGIN FILE
+/* GridAtlas V9.196: keep the inherited Grid Engine; repair PDF/tab wake and Layers hit target. */
+(function(){
+ 'use strict';
+ const W=window,D=document,q=new URLSearchParams(W.location.search);
+ const ref=q.get('repd_ref'),latRaw=q.get('latitude'),lonRaw=q.get('longitude');
+ if(!/^[1-9]\d{0,11}$/.test(ref||'')||!latRaw?.trim()||!lonRaw?.trim())return;
+ if(['repd_ref','latitude','longitude'].some(k=>q.getAll(k).length!==1))return;
+ const lat=Number(latRaw),lon=Number(lonRaw);
+ if(!Number.isFinite(lat)||!Number.isFinite(lon)||lat<49.5||lat>61.5||lon< -11||lon>3)return;
+ if(Math.abs(lat-49.766807)<.0001&&Math.abs(lon+7.55716)<.0001)return;
+ const loc=[lon,lat],name=(q.get('project')||q.get('name')||'REPD '+ref).slice(0,180);
+ const tech=(q.get('technology')||'').slice(0,80),mw=Number(q.get('capacity_mw'));
+ const started=Date.now(),qa=W.__GRIDATLAS_VICINITY_LINK_QA__={generation:'202611222325',repd_ref:ref,layers:'pending',grid:'pending',fallback_attempts:0};
+ function answered(){const e=W.__GRIDATLAS_NEON_LINKS__;return Boolean(e?.arrival_engine?.answered===true||e?.links_drawn>0||e?.declared_connection_framed===true)}
+ function floatLayers(){
+   const b=D.getElementById('gridatlas-dash-toggle');if(!b)return;
+   // The V9.194 launcher put this button INSIDE the map-controls stacking
+   // context. Its huge z-index could not outrank the project card.
+   const host=D.fullscreenElement||D.webkitFullscreenElement||D.body;
+   if(!host)return;
+   if(b.parentElement!==host)host.appendChild(b);
+   b.hidden=false;
+   const menu=D.getElementById('gridatlas-menu-bar'),map=W.__GRIDATLAS_V9_MAP__?.getContainer?.();
+   const anchor=menu?.getBoundingClientRect?.().bottom??map?.getBoundingClientRect?.().top??0;
+   const height=Math.max(80,W.innerHeight||D.documentElement.clientHeight||852);
+   const top=Math.min(Math.max(8,Math.ceil(anchor)+8),Math.max(8,height-54));
+   for(const [k,v] of Object.entries({position:'fixed',top:top+'px',bottom:'auto',right:'12px',left:'auto','z-index':'2147483646','pointer-events':'auto','touch-action':'manipulation','min-height':'44px'}))b.style.setProperty(k,v,'important');
+   qa.layers='accessible-floating-toggle';
+ }
+ let wakes=0,recovered=false,inflight=false;
+ function wake(){
+   const l=W.__GRIDATLAS_NEON_LINKS__;
+   if(D.visibilityState!=='visible'||answered()||wakes>=2)return;
+   if(!l?.arrival_attempts||l?.arrival_engine?.reason==='DEFERRED_FOR_VISIBILITY'){
+     wakes++;D.dispatchEvent(new Event('visibilitychange'));qa.grid='visible-wake-'+wakes;
+   }
+ }
+ async function fallback(){
+   if(answered()){qa.grid='answered';return}
+   if(D.visibilityState!=='visible'||Date.now()-started<20000||recovered||inflight)return;
+   const l=W.__GRIDATLAS_NEON_LINKS__;
+   if(typeof l?.selectAt!=='function'||l.arrival_engine?.terminal===false)return;
+   if(['FALSE_ORIGIN','NOT_IN_REGISTER','HANDED_TO_INTERCONNECTORS','IDENTITY_REJECTED'].includes(l.arrival_engine?.reason))return;
+   recovered=inflight=true;qa.fallback_attempts++;qa.grid='measuring-original-engine';
+   try{
+     const ok=await l.selectAt(loc,name,tech,false,Number.isFinite(mw)&&mw>0?mw:null);
+     qa.grid=ok===true?'original-engine-completed':'original-engine-unavailable';
+   }catch(error){qa.grid='original-engine-failed';qa.error=String(error?.message||error).slice(0,160)}
+   finally{inflight=false}
+ }
+ function tick(){floatLayers();if(answered()){qa.grid='answered';return}if(Date.now()-started>1500&&wakes===0)wake();void fallback()}
+ const timer=setInterval(tick,1000);
+ const later=()=>setTimeout(tick,0);
+ for(const n of ['focus','pageshow','resize','orientationchange'])W.addEventListener(n,later);
+ for(const n of ['fullscreenchange','webkitfullscreenchange'])D.addEventListener(n,later);
+ D.addEventListener('visibilitychange',later);
+ W.addEventListener('pagehide',()=>clearInterval(timer),{once:true});
+ tick();
+})();
+
+/* V9.197 correction: the native dash toggle controls .scada-wrapper.
+ * In fullscreen (including Safari's CSS-only fullscreen) that wrapper is
+ * outside the visible map; the working original control is #fs-curtain-tab.
+ * Route the same visible floating button into the original curtain handler.
+ * Never claim that a changed .collapsed Boolean means a layer panel appeared.
+ */
+(function fullscreenLayerBridge(){
+ 'use strict';
+ const W=window,D=document;
+ const fullMode=()=>!!(D.fullscreenElement||D.webkitFullscreenElement||
+   D.body.classList.contains('fs-active')||
+   D.getElementById('map-container')?.classList.contains('is-fullscreen'));
+ let wired=null,origin=null;
+ const result=W.__GRIDATLAS_LAYER_VISIBILITY_QA__={
+   generation:'202611222343',mode:'waiting',curtain_clicks:0,fullscreen_panel_visible:false};
+ function reflect(){
+   const button=D.getElementById('gridatlas-dash-toggle');
+   const curtain=D.getElementById('fs-curtain');
+   const tab=D.getElementById('fs-curtain-tab');
+   if(!button||!curtain||!tab)return;
+   const nativeFull=D.fullscreenElement||D.webkitFullscreenElement;
+   if(nativeFull&&!nativeFull.contains(curtain)){
+     if(!origin)origin={parent:curtain.parentNode,next:curtain.nextSibling};
+     nativeFull.appendChild(curtain); // moves original controls/listeners, never clones
+   }else if(!nativeFull&&origin){
+     if(origin.next?.parentNode===origin.parent)origin.parent.insertBefore(curtain,origin.next);
+     else origin.parent.appendChild(curtain);
+     origin=null;
+   }
+   const fullscreen=fullMode();
+   if(wired!==button){
+     wired=button;
+     button.addEventListener('click',event=>{
+       if(!fullMode())return; // ordinary view keeps original .scada-wrapper logic
+       event.preventDefault();event.stopImmediatePropagation();
+       const target=D.getElementById('fs-curtain-tab');
+       const panel=D.getElementById('fs-curtain');
+       if(!target||!panel){result.mode='missing-original-curtain';return}
+       target.click(); // the original GridAtlas engine owns curtainOpen
+       result.curtain_clicks++;
+       result.mode='fullscreen-curtain';
+       result.fullscreen_panel_visible=panel.classList.contains('curtain-open');
+       reflect();
+     },true);
+   }
+   if(fullscreen){
+     button.hidden=false;
+     const shown=curtain.classList.contains('curtain-open');
+     button.textContent=shown?'▴ HIDE LAYERS':'▾ LAYERS';
+     button.setAttribute('aria-label',shown?'Hide the fullscreen layers panel':'Show the fullscreen layers panel');
+     button.setAttribute('aria-pressed',String(shown));
+     result.mode='fullscreen-curtain';
+     result.fullscreen_panel_visible=shown;
+   }else{
+     result.mode='normal-scada-panel';
+     result.fullscreen_panel_visible=false;
+     // The original control still owns ordinary collapse, label and state.
+     const collapsed=W.__GRIDATLAS_DASH__?.collapsed;
+     if(typeof collapsed==='boolean'){
+       button.textContent=collapsed?'▴ LAYERS':'▾ HIDE LAYERS';
+       button.setAttribute('aria-pressed',String(collapsed));
+       button.setAttribute('aria-label',collapsed?'Show the layers panel':'Hide the layers panel');
+     }
+   }
+ }
+ const timer=setInterval(reflect,250);
+ for(const event of ['focus','pageshow','resize','orientationchange'])W.addEventListener(event,reflect);
+ for(const event of ['fullscreenchange','webkitfullscreenchange'])D.addEventListener(event,reflect);
+ W.addEventListener('pagehide',()=>clearInterval(timer),{once:true});
+ reflect();
+})();
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/NOTES.txt
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 73eb096e057f28d36f2bbd53bdb81fe69bb06fab
+UTF-8 BYTES 3156 | PHYSICAL LINES 50
+==============================================================================
+BEGIN FILE
+Native GridAtlas M1 isolated candidate
+
+Implementation: Agent 33; feature/satnav-native-vicinity-m1-20261124.
+Independent QA: Agent 31, using a detached checkout and separate local port.
+Baseline: 1c9ed251ea31de67cc9d7e3b3d7908ea6aa39779 (V9.197).
+Entry: node tools/satnav/serve.mjs 8768
+Open: http://127.0.0.1:8768/atlas/v/satnav-native-m1/
+Rebuild: node tools/satnav/build.mjs
+Browser check: Python with Playwright Chromium, tools/satnav/browser.py.
+The browser check expects that server and the existing Playwright installation.
+Set SATNAV_PORT to match a different local port. Set SATNAV_LIVE_POSTCODE=1
+to use the live Postcodes.io service instead of the default deterministic
+postcode response. Tests navigate to the actual immutable P1 receiver.
+
+One appended native cartridge adapts Agent33's tested handoff blob
+c07f23de34d555058403e35ff6f1fe62fb303519 from Neural commit
+f624bfeed8c8a0cb5c1d5f9cf0c812f87ce9fe96. The unchanged destination codec
+comes from SatNav 19737b9975495aebb4bd247e39c6509151fb576f,
+preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29/nav/place.mjs.
+Explicit confirmation opens that immutable HTTPS P1 compass. GPS is not
+requested by the sender and no device fix is put in a URL.
+
+Select a native satellite point, enter signed coordinates, select an existing
+substation using the unchanged source station index, use an exact mapped project
+or a location-only result from GridAtlas search, or choose the origin/current highlighted
+item of the native Vicinity card. Anonymous pins retain no asset identity.
+Project status/address are read from the exact existing search result when
+available. An unmapped project requires a separately selected pin or known coordinates.
+Confirmation and opening Vicinity recheck the current search/card selection.
+Closing the panel cancels armed map picking and keeps a deliberately staged
+point available on reopening. Valid manual choice
+invalidates pending async station results; invalid coordinates retain selection.
+
+Point Vicinity uses the existing engine with an additive preview-only module
+that exposes openPointVicinity. The existing REPD-only entry is preserved.
+It keeps the 5/10/20 km analysis and nearby/CSV paths; generic-origin wording
+does not assert a REPD reference. The focus module gets corresponding labels.
+Build checks original engine/focus against the selected composition hashes.
+No immutable release, live pointer, STATE, existing module or loader is edited.
+
+Baseline executed local desktop Chromium: real satellite imagery (15 HTTP200 responses),
+map click/cancel, explicit signed P1 handoff and no GPS before Start; manual
+coordinates/invalid edit; anonymous native point Vicinity; distinct same-name
+Iver station results; exact selected project; original and highlighted asset;
+stale highlighted item refusal. Existing station-index suite: 16/16 PASS.
+Repository lint PASS; generated STATE payload equals STATE.md (the existing
+state --stdout command additionally prints its scope-ledger diagnostic).
+
+The inherited PR now runs the native Chromium smoke in the existing PR workflow.
+Independent Chromium/WebKit and physical handset verification are release gates.
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/browser.py
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 9d6e511787803f9affcbca3739efbb4c479ba314
+UTF-8 BYTES 18339 | PHYSICAL LINES 405
+==============================================================================
+BEGIN FILE
+import json
+import math
+import os
+from urllib.parse import parse_qs, urlencode, urlparse
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
+
+BASE = f"http://127.0.0.1:{os.environ.get('SATNAV_PORT', '8768')}/"
+DEMO = BASE + 'atlas/v/satnav-native-m1/'
+COMPASS = 'https://ventusltd.github.io/satnav/preview/9698781539e549deaa6ecaa4a2b34610c1f9fd29/nav/'
+CARD = DEMO + '?' + urlencode({
+    'repd_ref': 12588, 'latitude': 51.8132088, 'longitude': -1.3489728,
+    'project': 'Botley West', 'technology': 'solar', 'journey': 'vicinity',
+    'origin_type': 'repd', 'origin_id': 'repd:12588', 'radius_km': 10,
+})
+MOCK_GPS = '''
+    window.__gpsRequests = 0;
+    Object.defineProperty(navigator, 'geolocation', {configurable: true, value: {
+        watchPosition() { window.__gpsRequests++; return 1; }, clearWatch() {},
+    }});
+'''
+POSTCODE = 'SW1A 2AA'
+POSTCODE_ENDPOINT = 'https://api.postcodes.io/postcodes/SW1A2AA'
+POSTCODE_POINT = [-0.12767, 51.503541]
+PANEL = '#gridatlas-satnav-satnav'
+TOGGLE = '#gridatlas-satnav-toggle'
+CONFIRM = '#gridatlas-satnav-confirm'
+VICINITY = '#gridatlas-satnav-vicinity'
+PICK = '#gridatlas-satnav-pick'
+USE_SEARCH_RESULT = '#gridatlas-satnav-planned'
+
+
+def load_map(page, url):
+    page.goto(url, wait_until='domcontentloaded')
+    page.wait_for_function("document.querySelector('#gridatlas-satnav-pick:not(:disabled)')", timeout=45000)
+
+
+def click_launcher(page):
+    hit = page.locator(TOGGLE).evaluate('''async button => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        window.__satnavTapEvents = [];
+        const types = ['pointerdown', 'pointerup', 'pointercancel', 'touchstart',
+            'touchend', 'touchcancel', 'click', 'fullscreenchange'];
+        window.__satnavTapTrace?.abort();
+        window.__satnavTapTrace = new AbortController();
+        const record = event => {
+            const point = event.changedTouches?.[0] || event;
+            window.__satnavTapEvents.push({
+                type: event.type, target: event.target.id || event.target.tagName,
+                x: point.clientX, y: point.clientY,
+                launcherTop: button.getBoundingClientRect().top,
+                expanded: button.getAttribute('aria-expanded'),
+            });
+        };
+        for (const type of types) {
+            window.addEventListener(type, record, {capture: true, signal: window.__satnavTapTrace.signal});
+        }
+        const rect = button.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        const target = document.elementFromPoint(x, y);
+        return {
+            x, y, width: rect.width, height: rect.height,
+            inViewport: rect.left >= 0 && rect.top >= 0 &&
+                rect.right <= innerWidth && rect.bottom <= innerHeight,
+            reachable: button.contains(target),
+            coveredBy: target && (target.id || target.className || target.tagName),
+            viewport: {
+                width: innerWidth, height: innerHeight, scale: visualViewport.scale,
+                offsetLeft: visualViewport.offsetLeft, offsetTop: visualViewport.offsetTop,
+                fullscreen: Boolean(document.fullscreenElement),
+            },
+        };
+    }''')
+    assert hit['width'] >= 44 and hit['height'] >= 44, hit
+    assert hit['inViewport'] and hit['reachable'], hit
+    scroll = page.evaluate('[scrollX, scrollY]')
+    if page.evaluate("navigator.maxTouchPoints > 0"):
+        page.touchscreen.tap(hit['x'], hit['y'])
+    else:
+        page.mouse.click(hit['x'], hit['y'])
+    assert page.evaluate('[scrollX, scrollY]') == scroll
+    return hit
+
+
+def open_satnav(page):
+    hit = click_launcher(page)
+    try:
+        page.locator(PANEL).wait_for(state='visible', timeout=5000)
+    except PlaywrightTimeoutError:
+        print(json.dumps({
+            'missedLauncherTap': hit,
+            'events': page.evaluate('window.__satnavTapEvents'),
+            'expanded': page.locator(TOGGLE).get_attribute('aria-expanded'),
+        }), flush=True)
+        page.screenshot(path='launcher-missed.png')
+        raise
+
+
+def check_launcher_during_search_reflow(page):
+    top = page.locator(TOGGLE).evaluate('button => button.getBoundingClientRect().top')
+    wrapper = page.locator('.search-bar-wrapper')
+    old_top = wrapper.evaluate('element => element.style.top')
+    try:
+        # Exercise the two native search positions observed during mobile boot.
+        for search_top in ['164px', '72px']:
+            wrapper.evaluate('(element, top) => { element.style.top = top; }', search_top)
+            page.wait_for_timeout(350)
+            assert page.locator(TOGGLE).evaluate('button => button.getBoundingClientRect().top') == top
+    finally:
+        wrapper.evaluate('(element, top) => { element.style.top = top; }', old_top)
+
+
+def ready(page, url):
+    load_map(page, url)
+    open_satnav(page)
+
+
+def choose_compass(page, name, point):
+    page.locator('#gridatlas-satnav-confirm').click()
+    page.wait_for_url(COMPASS + '?*')
+    assert page.locator('#destination').inner_text() == name
+    query = parse_qs(urlparse(page.url).query)
+    assert query['mode'] == ['compass']
+    assert set(query) == {'latitude', 'longitude', 'name', 'mode'}
+    assert math.isclose(float(query['longitude'][0]), point[0], abs_tol=1e-6)
+    assert math.isclose(float(query['latitude'][0]), point[1], abs_tol=1e-6)
+    assert page.evaluate('window.__gpsRequests') == 0
+    assert page.locator('#start').is_enabled()
+
+
+def open_native_card(page):
+    load_map(page, CARD)
+    page.locator('#gridatlas-pipeline-vicinity-button').click(timeout=45000)
+    page.wait_for_function('''() => {
+        const card = window.__GRIDATLAS_MODULES__.ukOfftakers.state.pp;
+        return card?.__vicFocus?.origin === true && card.swipe?.entries?.length >= 2;
+    }''', timeout=45000)
+
+
+def open_card(page):
+    open_native_card(page)
+    open_satnav(page)
+
+
+def click_uncovered_map(page):
+    point = page.evaluate('''() => {
+        const canvas = window.__GRIDATLAS_V9_MAP__.getCanvas();
+        const rect = canvas.getBoundingClientRect();
+        for (const [fx, fy] of [[.55, .40], [.60, .55], [.46, .68]]) {
+            const x = rect.left + fx * rect.width;
+            const y = rect.top + fy * rect.height;
+            if (document.elementFromPoint(x, y) === canvas) return [x, y];
+        }
+        return null;
+    }''')
+    assert point is not None, 'Expected a genuinely uncovered canvas point'
+    page.mouse.click(*point)
+
+
+def pick_search_result(page, query, result_selector):
+    search = page.locator('#search-input')
+    search.fill(query)
+    search.press('Enter')
+    page.locator(result_selector).click(timeout=45000)
+
+
+def stale_project_refused(page, action):
+    ready(page, DEMO)
+    map_search = page.locator('#gridatlas-satnav-map-search')
+    map_search.click()
+    pick_search_result(page, '12588', '#search-results [data-repd-ref="12588"]')
+    open_satnav(page)
+    page.locator(USE_SEARCH_RESULT).click()
+    assert page.locator(CONFIRM).is_visible()
+
+    map_search.click()
+    pick_search_result(page, '10603', '#search-results [data-repd-ref="10603"]')
+    open_satnav(page)
+    url = page.url
+    page.locator(action).click()
+    assert 'selection changed' in page.locator(PANEL + ' [role=status]').inner_text()
+    assert page.url == url
+    assert not page.evaluate("Boolean(window.__GRIDATLAS_MODULES__.ukOfftakers.state.pp?.project)")
+    assert page.locator(CONFIRM).is_hidden()
+    assert page.locator(VICINITY).is_hidden()
+
+
+def postcode_handoff(page, use_live_provider):
+    if not use_live_provider:
+        page.route(POSTCODE_ENDPOINT, lambda route: route.fulfill(
+            headers={'Access-Control-Allow-Origin': '*'},
+            json={'status': 200, 'result': {
+                'postcode': POSTCODE, 'longitude': POSTCODE_POINT[0], 'latitude': POSTCODE_POINT[1],
+                'admin_district': 'Westminster', 'region': 'London',
+            }},
+        ))
+    ready(page, DEMO)
+    page.locator('#gridatlas-satnav-map-search').click()
+    assert page.locator(PANEL).is_hidden()
+    assert page.locator('#search-input').evaluate('(input) => document.activeElement === input')
+    pick_search_result(page, POSTCODE, '#search-results [data-location-kind="postcode"]')
+    location = page.evaluate('window.__GRIDATLAS_PLACE_SEARCH__.last_location_selection')
+    assert location['label'] == POSTCODE and location['mapped'] is True, location
+    point = [location['longitude'], location['latitude']]
+    if not use_live_provider:
+        assert point == POSTCODE_POINT
+    open_satnav(page)
+    page.locator(USE_SEARCH_RESULT).click()
+    choose_compass(page, POSTCODE, point)
+    source = 'live Postcodes.io' if use_live_provider else 'deterministic Postcodes.io response'
+    print(f'PASS postcode handoff through GridAtlas search ({source})', flush=True)
+
+
+def selected(page, kind):
+    return page.evaluate('''kind => {
+        const card = window.__GRIDATLAS_MODULES__.ukOfftakers.state.pp;
+        if (kind === 'origin') return { name:card.r.n, at:card.r.a };
+        const entry = card.swipe.entries[card.swipe.index];
+        return { name:entry.name, at:entry.at };
+    }''', kind)
+
+
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(headless=True, args=[
+        '--enable-webgl', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+    ])
+    for width, height, is_mobile, card_open in [
+        (1440, 900, False, False),
+        (390, 844, True, True),
+        (844, 390, True, False),
+        (320, 568, True, False),
+    ]:
+        hit_page = browser.new_page(
+            viewport={'width': width, 'height': height}, is_mobile=is_mobile, has_touch=is_mobile,
+        )
+        if card_open:
+            open_native_card(hit_page)
+        else:
+            load_map(hit_page, DEMO)
+        if width == 320:
+            check_launcher_during_search_reflow(hit_page)
+            print('PASS narrow launcher position stays stable as native search reflows', flush=True)
+        open_satnav(hit_page)
+        print(f'PASS launcher screen hit {width}x{height}, vicinity card open={card_open}', flush=True)
+        hit_page.close()
+
+    context = browser.new_context(viewport={'width': 1024, 'height': 740})
+    context.add_init_script(MOCK_GPS)
+    page = context.new_page()
+
+    ready(page, DEMO)
+    for use_close_button in [True, False]:
+        page.locator(PICK).click()
+        assert page.locator(PICK).get_attribute('aria-pressed') == 'true'
+        if use_close_button:
+            page.locator('#gridatlas-satnav-close').click()
+        else:
+            click_launcher(page)
+        page.locator(PANEL).wait_for(state='hidden', timeout=5000)
+        assert page.locator(PICK).get_attribute('aria-pressed') == 'false'
+        click_uncovered_map(page)
+        open_satnav(page)
+        assert page.locator(CONFIRM).is_hidden()
+        assert page.locator(VICINITY).is_hidden()
+    print('PASS both panel close actions disarm map selection and prevent hidden staging', flush=True)
+
+    ready(page, DEMO)
+    page.locator('#gridatlas-satnav-map-search').click()
+    pick_search_result(page, '10603', '#search-results [data-repd-ref="10603"]')
+    unmapped = page.evaluate('window.__GRIDATLAS_PLACE_SEARCH__.last_selection')
+    assert str(unmapped['repd_ref']) == '10603' and unmapped['mapped'] is False, unmapped
+    open_satnav(page)
+    page.locator(USE_SEARCH_RESULT).click()
+    assert 'has no mapped location' in page.locator(PANEL + ' [role=status]').inner_text()
+    assert page.locator(CONFIRM).is_hidden()
+    assert page.locator(VICINITY).is_hidden()
+    assert page.locator(PICK).is_enabled()
+    assert page.url.startswith(DEMO)
+    print('PASS genuine unmapped REPD 10603 refused for SatNav and Vicinity with pin fallback', flush=True)
+
+    stale_project_refused(page, CONFIRM)
+    stale_project_refused(page, VICINITY)
+    print('PASS both confirmations refuse stale mapped project after selection changes to unmapped 10603', flush=True)
+
+    postcode_page = context.new_page()
+    postcode_handoff(postcode_page, use_live_provider=False)
+    postcode_page.close()
+    if os.environ.get('SATNAV_LIVE_POSTCODE') == '1':
+        postcode_page = context.new_page()
+        postcode_handoff(postcode_page, use_live_provider=True)
+        postcode_page.close()
+
+    tile_responses = []
+    page.on('response', lambda response: tile_responses.append(response.status)
+            if 'World_Imagery/MapServer/tile/' in response.url else None)
+    ready(page, DEMO)
+    page.evaluate("window.__GRIDATLAS_V9_MAP__.jumpTo({center:[-2.1,53.4], zoom:9})")
+    canvas = page.locator('.maplibregl-canvas').first.bounding_box()
+    x, y = round(canvas['x'] + canvas['width'] * .58), round(canvas['y'] + canvas['height'] * .39)
+    page.locator('#gridatlas-satnav-pick').click()
+    page.wait_for_function("window.__GRIDATLAS_V9_MAP__.getLayoutProperty('l-sat','visibility') === 'visible'")
+    page.wait_for_function("window.__GRIDATLAS_V9_MAP__.isSourceLoaded('sat-s')", timeout=45000)
+    page.wait_for_timeout(1200)  # Allow the native raster fade-in before capturing the map.
+    page.mouse.click(x, y)
+    page.locator('#gridatlas-satnav-confirm:visible').wait_for()
+    assert page.url == DEMO
+    page.locator('#gridatlas-satnav-cancel').click()
+    page.mouse.click(x, y)
+    assert page.locator('#gridatlas-satnav-confirm').is_hidden()
+    assert page.url == DEMO
+    page.locator('#gridatlas-satnav-pick').click()
+    expected = page.evaluate('''([x,y]) => {
+        const map = window.__GRIDATLAS_V9_MAP__;
+        const rect = map.getCanvas().getBoundingClientRect();
+        return map.unproject([x-rect.left, y-rect.top]).toArray();
+    }''', [x, y])
+    page.mouse.click(x, y)
+    page.locator('#gridatlas-satnav-confirm:visible').wait_for()
+    assert page.evaluate('window.__gpsRequests') == 0
+    pin_name = 'Future substation field point'
+    page.locator('#gridatlas-satnav-pin-label input').fill(pin_name)
+    page.screenshot(path='satellite-selection.png')
+    assert 200 in tile_responses
+    print(json.dumps({'satelliteTileResponses': tile_responses, 'nativeLayerVisible': True}), flush=True)
+    choose_compass(page, pin_name, expected)
+    print('PASS native satellite click, cancel, named pin, signed compass handoff and GPS opt-in', flush=True)
+
+    ready(page, DEMO)
+    page.locator('#gridatlas-satnav-manual-details summary').click()
+    page.locator('#gridatlas-satnav-latitude').fill('51.5')
+    page.locator('#gridatlas-satnav-longitude').fill('-0.4')
+    page.locator('#gridatlas-satnav-label').fill('Manual field point')
+    page.locator('#gridatlas-satnav-manual').click()
+    page.locator('#gridatlas-satnav-latitude').fill('invalid')
+    page.locator('#gridatlas-satnav-manual').click()
+    assert page.locator('#gridatlas-satnav-confirm').is_visible()
+    choose_compass(page, 'Manual field point', [-0.4, 51.5])
+    print('PASS signed manual destination and invalid edit retains pending selection', flush=True)
+
+    ready(page, DEMO)
+    page.locator('#gridatlas-satnav-manual-details summary').click()
+    page.locator('#gridatlas-satnav-latitude').fill('51.5')
+    page.locator('#gridatlas-satnav-longitude').fill('-0.4')
+    page.locator('#gridatlas-satnav-manual').click()
+    page.locator('#gridatlas-satnav-vicinity').click()
+    page.wait_for_function('''() => {
+      const c=window.__GRIDATLAS_MODULES__.ukOfftakers.state.pp;
+      return c?.project && c.r.a[0]===-0.4 && !c.r.p.repd_ref;
+    }''')
+    assert page.locator('[data-vicinity-focus-title]').inner_text() == 'Manual coordinate point'
+    print('PASS anonymous plain-point native Vicinity without fabricated REPD reference', flush=True)
+
+    for source_id, point in [
+        ('grid_substations:212', [-0.4978855, 51.5434023]),
+        ('grid_substations:213', [-0.4973463, 51.5416778]),
+    ]:
+        ready(page, DEMO)
+        page.locator('#gridatlas-satnav-station-details summary').click()
+        page.get_by_label('Existing substation name or source ID').fill('Iver')
+        page.locator('#gridatlas-satnav-search').click()
+        page.get_by_role('button', name=f'Iver Substation · {source_id}', exact=False).click(timeout=30000)
+        choose_compass(page, 'Iver Substation', point)
+    print('PASS same-name Iver substations open the compass at their distinct mapped points', flush=True)
+
+    open_card(page)
+    page.wait_for_function('''() => {
+      const s=window.__GRIDATLAS_PLACE_SEARCH__;
+      return s?.last_selection && s.last_results.some(r=>r.repd_ref===s.last_selection.repd_ref);
+    }''',timeout=45000)
+    planned_record=page.evaluate('''() => {
+      const s=window.__GRIDATLAS_PLACE_SEARCH__;
+      return s.last_results.find(r=>r.repd_ref===s.last_selection.repd_ref);
+    }''')
+    page.locator('#gridatlas-satnav-planned').click()
+    choose_compass(page,planned_record['name'],[planned_record['longitude'],planned_record['latitude']])
+    print('PASS exact native selected project record handoff with source status and coordinates',flush=True)
+
+    open_card(page)
+    origin = selected(page, 'origin')
+    assert page.locator('#gridatlas-satnav-asset').is_disabled()
+    page.locator('#gridatlas-satnav-origin').click()
+    choose_compass(page, origin['name'], origin['at'])
+    print('PASS existing project Vicinity origin', flush=True)
+
+    open_card(page)
+    next_asset = page.get_by_role('button', name='Next vicinity point')
+    page.locator('#gridatlas-satnav-close').click()
+    next_asset.click()
+    first = selected(page, 'asset')
+    assert first['at'] != origin['at']
+    open_satnav(page)
+    page.locator('#gridatlas-satnav-asset').click()
+    page.locator('#gridatlas-satnav-close').click()
+    next_asset.click()
+    current = selected(page, 'asset')
+    assert current['at'] != first['at']
+    open_satnav(page)
+    page.locator('#gridatlas-satnav-confirm').click()
+    assert 'selection changed' in page.locator('#gridatlas-satnav-satnav [role=status]').inner_text()
+    assert page.url.startswith(DEMO)
+    page.locator('#gridatlas-satnav-asset').click()
+    choose_compass(page, current['name'], current['at'])
+    print('PASS existing highlighted Vicinity asset and stale selection refusal', flush=True)
+    browser.close()
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/build-line-preview.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB bbca68359d62f2ba12cc3fab749c9310aaa0dda2
+UTF-8 BYTES 1923 | PHYSICAL LINES 35
+==============================================================================
+BEGIN FILE
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+
+const root = new URL('../../', import.meta.url);
+const read = path => readFileSync(new URL(path, root), 'utf8').replace(/\r\n/g, '\n');
+const write = (path, text) => {
+  const output = new URL(path, root);
+  mkdirSync(new URL('.', output), { recursive: true });
+  writeFileSync(output, text);
+};
+const currentPreview = 'atlas/v/satnav-native-m1/';
+const route = 'atlas/v/satnav-line-preview/';
+const manifest = JSON.parse(read(currentPreview + 'current.json'));
+const oldId = 'satnav-handoff';
+const id = 'satnav-practice-line';
+const entry = manifest.cartridges.find(cartridge => cartridge.id === oldId);
+assert.ok(entry?.preview_only && manifest.cartridge_order.includes(oldId), 'Expected the existing isolated SatNav composition');
+
+// Agent 24's exact Apache-2.0 follower from SatNav PR1.
+const follower = read('tools/satnav/line/route-follower.mjs');
+const hash = text => createHash('sha256').update(text).digest('hex');
+assert.equal(hash(follower), '6b60f8481d5ff72c2b17bb41b61a9c318dbad375974029f2dbefc617a3581c5c');
+
+const module = '202611242248-satnav-practice-line.js';
+const source = read('tools/satnav/line/preview.js');
+Object.assign(entry, { id, path: '../../modules/' + module, sha256: hash(source), bytes: Buffer.byteLength(source) });
+manifest.cartridge_order[manifest.cartridge_order.indexOf(oldId)] = id;
+manifest.generation = '202611242248';
+manifest.composition_id = 'satnav-practice-line-preview';
+manifest.composition_note = 'Isolated practice-line field positioning. Section drawn by the user.';
+write('atlas/modules/' + module, source);
+write(route + 'index.html', read(currentPreview + 'index.html'));
+write(route + 'current.json', JSON.stringify(manifest, null, 1) + '\n');
+console.log('Candidate /' + route + ' overlay SHA256 ' + entry.sha256);
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/build.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 56116f22eb98890edfcdd376f79f4d138a33c399
+UTF-8 BYTES 6441 | PHYSICAL LINES 60
+==============================================================================
+BEGIN FILE
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {rerootForPreview} from '../release/lib.mjs';
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
+const read=p=>fs.readFileSync(path.join(root,p),'utf8').replace(/\r\n/g,'\n');
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const write=(p,s)=>{fs.mkdirSync(path.dirname(path.join(root,p)),{recursive:true});fs.writeFileSync(path.join(root,p),s);};
+const composition=JSON.parse(read('atlas/current.json'));
+if(composition.generation!=='202611222343')throw Error('Re-review a changed live baseline before building');
+let engine=read('atlas/modules/202611222000-uk-offtakers-overlay.js');
+if(hash(engine)!==composition.cartridges.find(x=>x.id==='uk-offtakers-overlay').sha256)throw Error('Engine source differs from live composition pin');
+const insertion=`function openPointVicinity(input){
+ if(!input||!Array.isArray(input.at)||input.at.length!==2||!input.at.every(Number.isFinite)||Math.abs(input.at[0])>180||Math.abs(input.at[1])>90||input.at.every(v=>v===0))return false;
+ const map=mh();if(!map||typeof NS.gridScope?.scope!=='function')return false;
+ const name=String(input.name||'Chosen map point').slice(0,180);
+ const record={sources:[],status:String(input.status||'not stated'),origin_kind:input.kind||'map'};
+ if(input.repdRef&&/^[1-9]\\d{0,11}$/.test(input.repdRef))record.repd_ref=String(input.repdRef);
+ const card=dcc(map,{k:'c',t:'un',dc:0,n:name,op:'',a:input.at.slice(),p:record},15,{project:true});
+ card.dataset.satnavOriginKind=record.origin_kind;return true;
+}
+`;
+if(!engine.includes('function openProjectVicinity(input){'))throw Error('Missing reviewed engine seam');
+engine=engine.replace('function openProjectVicinity(input){',insertion+'function openProjectVicinity(input){');
+engine=engine.replace('install:ins,setOn:so,openProjectVicinity','install:ins,setOn:so,openProjectVicinity,openPointVicinity');
+engine=engine.replace("project?`${NM(r)} · REPD ${cs(p.repd_ref)}`","project?`${NM(r)}${p.repd_ref?' · REPD '+cs(p.repd_ref):' · chosen source point'}`");
+engine=engine.replace("c.project?'REPD project':'data-centre'","c.project?(c.r.p.repd_ref?'REPD project':'chosen point'):'data-centre'");
+engine=engine.replace("c.project?'REPD project':'data centre'","c.project?(c.r.p.repd_ref?'REPD project':'chosen point'):'data centre'");
+engine=engine.replace("project?'Project vicinity (screening)'", "project?(p.repd_ref?'Project vicinity (screening)':'Point vicinity (screening)')");
+engine=engine.replace("project?'REPD project vicinity. Distances are straight-line; connectivity and capacity unknown.'", "project?(p.repd_ref?'REPD project vicinity. Distances are straight-line; connectivity and capacity unknown.':'Chosen-point vicinity. No asset identity or connection is inferred.')");
+// Generic origins remain anonymous in CSV; no synthetic data-centre identity.
+engine=engine.replace("['data centre',0,NM(r),id,'data centre',sl", "[c.project?(r.p.repd_ref?'REPD project':'chosen point'):'data centre',0,NM(r),id,c.project?'source point':'data centre',sl");
+engine=engine.replace("c.project?'PipelineNews map origin'", "c.project?(r.p.repd_ref?'REPD source point':'Explicitly selected '+(r.p.origin_kind||'map')+' point')");
+engine=engine.replace("c.project?'REPD (DESNZ)'", "c.project?(r.p.repd_ref?'REPD (DESNZ)':'not applicable to chosen point')");
+engine=engine.replace("c.project?'# REPD project context from PipelineNews MAP URL; MW does not establish connection capacity.'", "c.project?(r.p.repd_ref?'# REPD source point; not a confirmed entrance or connection.':'# Explicit chosen point; no asset identity, capacity or entrance is inferred.')");
+const enginePath='atlas/modules/202611242030-satnav-point-vicinity.js';write(enginePath,engine);
+const engineEntry=composition.cartridges.find(x=>x.id==='uk-offtakers-overlay');
+engineEntry.path='./modules/'+path.basename(enginePath);engineEntry.sha256=hash(engine);engineEntry.bytes=Buffer.byteLength(engine);
+let focus=read('atlas/modules/202611222130-vicinity-focus.js');
+if(hash(focus)!==composition.cartridges.find(x=>x.id==='vicinity-focus').sha256)throw Error('Focus source differs from live composition pin');
+focus=focus.replace("kind:'REPD project (origin)'", "kind:p.repd_ref?'REPD project (origin)':'Chosen source point (origin)'");
+focus=focus.replace("source:'PipelineNews MAP arrival parameters; a location is not a declared grid connection'", "source:p.repd_ref?'REPD source point; entrance and connection unverified':'Explicit '+(p.origin_kind||'map')+' point; no asset identity inferred'");
+focus=focus.replace("['REPD reference',safely(p.repd_ref)]", "[p.repd_ref?'REPD reference':'Asset identity',p.repd_ref?safely(p.repd_ref):'not asserted']");
+// If the native swipe ran before focus was attached, keep its existing highlight.
+focus=focus.replace("signature:null,origin:true", "signature:null,origin:!s.marker");
+focus=focus.replace("s.label.style.visibility='hidden';", "s.label.style.visibility=card.__vicFocus.origin?'hidden':'';");
+const focusPath='atlas/modules/202611242030-satnav-origin-focus.js';write(focusPath,focus);
+const focusEntry=composition.cartridges.find(x=>x.id==='vicinity-focus');focusEntry.path='./modules/'+path.basename(focusPath);focusEntry.sha256=hash(focus);focusEntry.bytes=Buffer.byteLength(focus);
+const source=read('tools/satnav/handoff.js'),modulePath='atlas/modules/202611242030-satnav-handoff.js';write(modulePath,source);
+composition.cartridge_order.push('satnav-handoff');
+composition.cartridges.push({id:'satnav-handoff',type:'script',slot:'after-cartridge',after:'vicinity-controls-rescue',path:'./modules/'+path.basename(modulePath),sha256:hash(source),preview_only:true});
+composition.generation='202611242030';composition.composition_id='satnav-native-m1-candidate';
+composition.composition_note='Isolated M1 candidate. No live selection, release or acceptance.';
+// The existing geodesy module supplies the station index canonical geometry.
+if(!read('atlas/modules/202609011950-geodesy.js'))throw Error('Missing geodesy');
+const loader=read('atlas/index.html');
+const route='atlas/v/satnav-native-m1/';
+write(route+'index.html',loader);write(route+'current.json',rerootForPreview(JSON.stringify(composition,null,1))+'\n');
+console.log('Candidate /atlas/v/satnav-native-m1/; handoff SHA256 '+hash(source));
+
+END FILE
