@@ -6578,3 +6578,637 @@ if __name__ == '__main__':
                 browser.close()
 
 END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/pedestrian-pilot/bristol.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB ed43104cd705b945cc2542f956a63c90eb24c610
+UTF-8 BYTES 7814 | PHYSICAL LINES 165
+==============================================================================
+BEGIN FILE
+// SPDX-License-Identifier: Apache-2.0
+import {createBristolFootpathRouter} from '../pedestrian/mapped-footpaths.mjs';
+
+const bundleUrl = new URL('../pedestrian/bristol-footpaths.geojson', import.meta.url);
+const sourceId = 'satnav-bristol-footpaths';
+const coverageLayer = sourceId + '-coverage';
+const routeLayer = sourceId + '-route';
+const empty = {type: 'FeatureCollection', features: []};
+const unavailable = {
+  'invalid-point': 'Select FROM and TO on the highlighted footpaths.',
+  'outside-coverage': 'Route unavailable. Select both pins within 12 m of a highlighted Bristol footpath.',
+  'no-mapped-connection': 'Route unavailable. No mapped connection joins these pins in this extract.',
+  'ambiguous-tap': 'Route unavailable. Select a point away from a crossing or overlapping paths.',
+  'same-position': 'Both pins select the same place on the footpath.',
+  'excluded-section': 'Route unavailable. A section is excluded.',
+};
+
+export function installBristolFootpaths({map, container, maths, getEndpoints}) {
+  const style = document.createElement('style');
+  style.textContent = `#satnav-bristol{border-radius:6px;background:#081820ed;color:#e4f7f7}
+    #satnav-bristol summary{padding:8px;min-height:40px;box-sizing:border-box;cursor:pointer}
+    #satnav-bristol .footpath-brief{display:block;font-size:11px;color:#c9edce}
+    #satnav-bristol[open] .footpath-brief,#satnav-bristol .footpath-brief[hidden]{display:none}
+    #satnav-bristol p,#satnav-bristol small{display:block;margin:0;padding:3px 7px 7px}
+    #satnav-bristol a{color:#8bf7f7}#satnav-bristol button{margin:2px 0 2px 4px}`;
+  const details = document.createElement('details');
+  details.id = 'satnav-bristol';
+  details.innerHTML = `<summary>Bristol footpaths<span class="footpath-brief" aria-live="polite" hidden></span></summary>
+    <p>Coverage is limited to council paths BCC/21, BCC/25 and BCC/38. Check signs and current restrictions before walking.</p>
+    <button type="button" data-bristol="example">Show example</button>
+    <button type="button" data-bristol="pins">Route FROM to TO</button>
+    <button type="button" data-bristol="clear" hidden>Clear footpaths</button>
+    <p role="status" class="footpath-result"></p>
+    <small>Contains public sector information from <a href="https://www.arcgis.com/home/item.html?id=3716eccf257a423f939a2bf6da435c5c" target="_blank" rel="noopener noreferrer">Bristol City Council</a> licensed under the <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/" target="_blank" rel="noopener noreferrer">Open Government Licence v3.0</a>.</small>`;
+  container.append(style, details);
+  const message = details.querySelector('[role="status"]');
+  const brief = details.querySelector('.footpath-brief');
+  const clear = details.querySelector('[data-bristol="clear"]');
+
+  let bundle, calculate, example, loading;
+  let mode = null, lastPins = null, displayed = empty, paintedSource, paintedData;
+  let revision = 0, painting = false;
+
+  function paint() {
+    if (painting || (!mode && !paintedSource)) return;
+    if (!map.getLayer('l-sat') && !map.isStyleLoaded()) return;
+    painting = true;
+    try {
+      if (!map.getSource(sourceId)) map.addSource(sourceId, {type: 'geojson', data: displayed});
+      const source = map.getSource(sourceId);
+      const marker = map.getStyle().layers.find(layer => layer.type === 'circle' && layer.id.includes('satnav'))?.id;
+      if (!map.getLayer(coverageLayer)) {
+        map.addLayer({id: coverageLayer, source: sourceId, type: 'line',
+          filter: ['has', 'ROUTE_CODE'], paint: {'line-color': '#e7d4ff', 'line-width': 4, 'line-dasharray': [2, 1]}}, marker);
+      }
+      if (!map.getLayer(routeLayer)) {
+        map.addLayer({id: routeLayer, source: sourceId, type: 'line',
+          filter: ['==', ['get', 'role'], 'mapped-footpath'],
+          paint: {'line-color': '#93f16d', 'line-width': 5}}, marker);
+      }
+      if (source !== paintedSource || displayed !== paintedData) source.setData(displayed);
+      paintedSource = source;
+      paintedData = displayed;
+    } finally {
+      painting = false;
+    }
+  }
+
+  function showResult(result) {
+    const features = [...bundle.features];
+    if (result.status === 'mapped') {
+      features.push({type: 'Feature', properties: {role: 'mapped-footpath'}, geometry: result.geometry});
+      const prefix = mode === 'example' ? 'Example' : 'FROM to TO';
+      message.textContent = `${prefix} · ${result.route} · ${Math.round(result.distanceM)} m on the mapped path. Current access is unverified.`;
+      brief.textContent = `${prefix} · ${result.route} · ${Math.round(result.distanceM)} m · access unverified`;
+      if (Math.max(result.fromOffsetM, result.toOffsetM) >= 0.5) {
+        message.textContent += ` Pins are ${Math.round(result.fromOffsetM)} m and ${Math.round(result.toOffsetM)} m from the path.`;
+      }
+    } else {
+      message.textContent = unavailable[result.reason] || 'A mapped pedestrian route is unavailable.';
+      brief.textContent = 'Coverage only · no mapped route';
+    }
+    brief.hidden = false;
+    displayed = {type: 'FeatureCollection', features};
+    paint();
+  }
+
+  function refresh() {
+    if (mode !== 'pins' || !calculate) return;
+    const pins = getEndpoints() || [];
+    const key = JSON.stringify(pins);
+    if (key === lastPins) return;
+    lastPins = key;
+    showResult(calculate(pins[0], pins[1]));
+  }
+
+  async function load() {
+    const response = await fetch(bundleUrl);
+    if (!response.ok) throw new Error('Footpaths unavailable');
+    const data = await response.json();
+    const route = createBristolFootpathRouter(data, maths);
+    const points = code => data.features.find(f => f.properties.ROUTE_CODE === code).geometry.coordinates;
+    const sample = route(points('BCC/21/10')[0], points('BCC/21/30').at(-1));
+    if (sample.status !== 'mapped') throw new Error('Footpath example unavailable');
+    bundle = data;
+    calculate = route;
+    example = sample;
+  }
+
+  async function select(next) {
+    const selected = ++revision;
+    mode = next;
+    lastPins = null;
+    clear.hidden = false;
+    if (!calculate) {
+      message.textContent = 'Loading Bristol footpaths…';
+      try {
+        loading ??= load().finally(() => { loading = null; });
+        await loading;
+      } catch {
+        if (selected === revision) message.textContent = 'Bristol footpaths could not be loaded. Try again when connected.';
+        return;
+      }
+    }
+    if (selected !== revision) return;
+    if (mode === 'pins') {
+      refresh();
+      return;
+    }
+    showResult(example);
+    const points = bundle.features.flatMap(feature => feature.geometry.coordinates);
+    const lngs = points.map(p => p[0]), lats = points.map(p => p[1]);
+    map.fitBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]],
+      {padding: 35, maxZoom: 17, duration: 0});
+  }
+
+  function hide() {
+    revision++;
+    mode = null;
+    displayed = empty;
+    clear.hidden = true;
+    message.textContent = '';
+    brief.hidden = true;
+    brief.textContent = '';
+    paint();
+  }
+
+  details.querySelector('[data-bristol="example"]').onclick = () => select('example');
+  details.querySelector('[data-bristol="pins"]').onclick = () => select('pins');
+  clear.onclick = hide;
+  details.addEventListener('toggle', () => { if (!details.open && loading) hide(); });
+  map.on('style.load', paint);
+  map.on('idle', paint);
+  return {refresh, destroy() {
+    revision++;
+    mode = null;
+    map.off('style.load', paint);
+    map.off('idle', paint);
+    if (map.getLayer(routeLayer)) map.removeLayer(routeLayer);
+    if (map.getLayer(coverageLayer)) map.removeLayer(coverageLayer);
+    if (map.getSource(sourceId)) map.removeSource(sourceId);
+    details.remove();
+    style.remove();
+  }};
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/pedestrian/bristol-footpaths.geojson
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 3dec80aad6a1700ff4037f4ce63423ee1bb50c27
+UTF-8 BYTES 6711 | PHYSICAL LINES 17
+==============================================================================
+BEGIN FILE
+{
+  "type": "FeatureCollection",
+  "source": {"publisher": "Bristol City Council", "title": "Public Rights of Way", "url": "https://maps2.bristol.gov.uk/server2/rest/services/ext/ll_transport/MapServer/0", "catalogue": "https://www.arcgis.com/home/item.html?id=3716eccf257a423f939a2bf6da435c5c", "licence": "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/", "attribution": "Contains public sector information from Bristol City Council licensed under the Open Government Licence v3.0.", "retrieved": "2026-11-28", "coverage": "Mapped footpaths BCC/21, BCC/25 and BCC/38 only.", "access": "Interpretation of the definitive map. Check current signs and restrictions."},
+  "features": [
+    {"type":"Feature","properties":{"OBJECTID":12,"ROUTE_CODE":"BCC/21/10","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.641188466818998,51.504433258429295],[-2.6411781232099023,51.50448347320516],[-2.6411284751360724,51.504526532318295],[-2.6406655697522496,51.50483459986295],[-2.640220399184322,51.50512872623702],[-2.640089322887174,51.50524450172294],[-2.640015091932883,51.5053306619106],[-2.639708403583157,51.50560587120081],[-2.6394770711844555,51.50573945171432]]}},
+    {"type":"Feature","properties":{"OBJECTID":395,"ROUTE_CODE":"BCC/21/20","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6394770711844555,51.50573945171432],[-2.6394457030412277,51.50574762432487],[-2.63949793484709,51.505897723723635],[-2.6395070537389205,51.50602324973656],[-2.639483649344383,51.50609106469569],[-2.6394154529918885,51.50616730425597],[-2.6392549579253246,51.50629492509441],[-2.6390074815300326,51.50639578272753],[-2.638478298359276,51.5065967861799],[-2.6384686070286056,51.50661733297864]]}},
+    {"type":"Feature","properties":{"OBJECTID":56,"ROUTE_CODE":"BCC/21/30","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6384686070286056,51.50661733297864],[-2.6381239557201743,51.506940297016996],[-2.6375155471605423,51.50746721940851],[-2.637056662159784,51.50788042206609],[-2.636690379759264,51.508204128039125],[-2.636548222791211,51.50834467998275],[-2.6363139029380283,51.50845310229315]]}},
+    {"type":"Feature","properties":{"OBJECTID":15,"ROUTE_CODE":"BCC/25/10","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.636156181257682,51.49775509831462],[-2.635776042101075,51.49798224525855],[-2.635434865275756,51.497987242078885],[-2.634930385857695,51.49800202240378],[-2.6337081087871708,51.4985831210533],[-2.632933270892353,51.49901095698778],[-2.6323336571372007,51.49927783725461]]}},
+    {"type":"Feature","properties":{"OBJECTID":566,"ROUTE_CODE":"BCC/25/20","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6323336571372007,51.49927783725461],[-2.6302423061633933,51.50085353716515]]}},
+    {"type":"Feature","properties":{"OBJECTID":755,"ROUTE_CODE":"BCC/25/30","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6292316732856467,51.50513250384245],[-2.629339681137149,51.5048055344382],[-2.629988546630913,51.502448377221796],[-2.629964601974119,51.50240904414536],[-2.6300012217926976,51.50233360949621],[-2.629991562224129,51.50228772689843],[-2.629973277995483,51.50221070004321],[-2.629959452949162,51.50203486014113],[-2.629976384612988,51.502004835189155],[-2.629973196177104,51.50198894288129],[-2.629959557894617,51.50196474567692],[-2.629960866460543,51.5018353872555],[-2.6299697782920997,51.50177511395041],[-2.629978341842476,51.501741358612556],[-2.629988969048595,51.5017193677558],[-2.630054163564834,51.501691960848866],[-2.6301096918467017,51.50166136999915],[-2.630112825618985,51.50157829478992],[-2.630108203605455,51.50155324104692],[-2.6301185038350785,51.50153340878379],[-2.6301204387050032,51.50144108208241],[-2.6301316439600595,51.50141792032773],[-2.6301417790576367,51.50138622459076],[-2.630134061370263,51.501352018339915],[-2.6301355733662852,51.501315065035705],[-2.6301507183454222,51.50126752173834],[-2.630151485077492,51.50116792039524],[-2.6302294373760313,51.500997339723355],[-2.6302423061633933,51.50085353716515]]}},
+    {"type":"Feature","properties":{"OBJECTID":282,"ROUTE_CODE":"BCC/25/40","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6292316732856467,51.50513250384245],[-2.6291026692947805,51.505193871949544]]}},
+    {"type":"Feature","properties":{"OBJECTID":659,"ROUTE_CODE":"BCC/25/50","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6291026692947805,51.505193871949544],[-2.6291797429773704,51.50523507704458],[-2.6292385963332316,51.505264425572136],[-2.6295685670748066,51.5054334448858],[-2.629693916028826,51.50550360517923],[-2.629739967340933,51.50553499920034],[-2.6297971252050285,51.505562018746616],[-2.6299965781961867,51.505742345378046],[-2.630087490243455,51.5058481068013],[-2.630132218364133,51.50590422779224],[-2.6301704883908408,51.50593997714214],[-2.6303964312747987,51.5060940032168],[-2.630433027128686,51.506077086735424],[-2.6305149343660648,51.5060983093481],[-2.6305979758379645,51.5062015961694],[-2.6307241497382727,51.50619345700612],[-2.6308273856175624,51.50619335139275],[-2.630894533955805,51.50621240635399],[-2.6309429735927994,51.50626185557047],[-2.630975946755789,51.50634419588465],[-2.6310167211828768,51.50642343933974],[-2.63103365669168,51.506488607762485],[-2.6310286241032648,51.5065544338663],[-2.6310257267116928,51.5066114401362]]}},
+    {"type":"Feature","properties":{"OBJECTID":24,"ROUTE_CODE":"BCC/38/10","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6323336571372007,51.49927783725461],[-2.6328240181184954,51.49879814640668]]}},
+    {"type":"Feature","properties":{"OBJECTID":272,"ROUTE_CODE":"BCC/38/20","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.6328240181184954,51.49879814640668],[-2.632920545507849,51.498666207138385],[-2.632999771704266,51.49819349890098]]}},
+    {"type":"Feature","properties":{"OBJECTID":333,"ROUTE_CODE":"BCC/38/30","STATUS":"FP"},"geometry":{"type":"LineString","coordinates":[[-2.632999771704266,51.49819349890098],[-2.633061231111645,51.49802525200288],[-2.633066690177311,51.497913310172784],[-2.633072506286733,51.497801275373526],[-2.633077092400734,51.49761760580512],[-2.6330896070356675,51.49748315259273],[-2.633095745785597,51.497420376324996],[-2.6330017535031653,51.49729728560492],[-2.632984781844306,51.497272567227434],[-2.632947691059253,51.497089750852425],[-2.6329260018164176,51.497067395731236],[-2.6327027438760746,51.49701044174621],[-2.632589232423965,51.49698750287385],[-2.63255877985044,51.496975621792494],[-2.632538814212699,51.49695757213073],[-2.6324914640324737,51.49687467911798],[-2.6324508825965087,51.49649933828012]]}}
+  ]
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/pedestrian/mapped-footpaths.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 44d18c1e8c58462ec0a78d90c614e7c0d199c84e
+UTF-8 BYTES 6656 | PHYSICAL LINES 155
+==============================================================================
+BEGIN FILE
+// SPDX-License-Identifier: Apache-2.0
+// The Bristol extract has section IDs and shapes but no cross-path junction IDs.
+const COUNCIL_LAYER = 'https://maps2.bristol.gov.uk/server2/rest/services/ext/ll_transport/MapServer/0';
+const SNAP_M = 12;
+const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+const valid = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)
+  && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90;
+const unavailable = reason => ({ status: 'unavailable', reason });
+
+function readSections(collection) {
+  if (collection?.type !== 'FeatureCollection' || collection.source?.url !== COUNCIL_LAYER
+      || !Array.isArray(collection.features) || collection.features.length > 2000) {
+    throw new Error('Invalid Bristol footpath source');
+  }
+  const routes = new Map();
+  const seen = new Set();
+  let pointCount = 0;
+  for (const feature of collection.features) {
+    const props = feature?.properties;
+    if (props?.STATUS !== 'FP' || feature.geometry?.type !== 'LineString') continue;
+    const match = /^(BCC\/[0-9A-Z]+)\/(\d+)$/.exec(props.ROUTE_CODE);
+    if (!match) continue;
+    const [, route, digits] = match;
+    const sequence = Number(digits);
+    const key = route + '/' + sequence;
+    if (seen.has(key)) throw new Error('Duplicate footpath section');
+    seen.add(key);
+    const points = feature.geometry.coordinates;
+    pointCount += points?.length || 0;
+    if (pointCount > 20000 || !Array.isArray(points) || points.length < 2 || !points.every(valid)) {
+      throw new Error('Invalid footpath geometry');
+    }
+    if (!routes.has(route)) routes.set(route, []);
+    routes.get(route).push({ route, code: props.ROUTE_CODE, sequence, points: points.map(p => [...p]) });
+  }
+  return routes;
+}
+
+function consecutive(a, b) {
+  return a && b && b.sequence === a.sequence + 10;
+}
+
+function chainsFor(routes, maths) {
+  const chains = [];
+  for (const sections of routes.values()) {
+    sections.sort((a, b) => a.sequence - b.sequence);
+    let chain, last;
+    for (const [i, section] of sections.entries()) {
+      let points = section.points;
+      const first = points[0], end = points.at(-1);
+      if (consecutive(sections[i - 1], section) && (same(last, first) || same(last, end))) {
+        if (same(last, end)) points = [...points].reverse();
+      } else {
+        chain = { route: section.route, segments: [], lengthM: 0 };
+        chains.push(chain);
+        const next = sections[i + 1];
+        if (consecutive(section, next)
+            && (same(first, next.points[0]) || same(first, next.points.at(-1)))) {
+          points = [...points].reverse();
+        }
+      }
+      for (let j = 1; j < points.length; j++) {
+        const a = points[j - 1], b = points[j];
+        if (same(a, b)) continue;
+        const lengthM = maths.distanceKm(...a, ...b) * 1000;
+        if (!Number.isFinite(lengthM) || lengthM <= 0 || lengthM > 1000) throw new Error('Unsupported footpath segment');
+        chain.segments.push({ a, b, first: j === 1, last: j === points.length - 1,
+          code: section.code, startM: chain.lengthM, lengthM });
+        chain.lengthM += lengthM;
+      }
+      last = points.at(-1);
+    }
+  }
+  return chains;
+}
+
+function locate(point, chains, maths) {
+  if (!valid(point)) return unavailable('invalid-point');
+  const hits = [];
+  for (const chain of chains) {
+    for (const seg of chain.segments) {
+      const hit = maths.distanceToSegmentKm(...point, ...seg.a, ...seg.b);
+      const offsetM = hit.km * 1000;
+      if (offsetM <= SNAP_M) {
+        let junction = null;
+        if (seg.first && hit.t === 0) junction = seg.a;
+        if (seg.last && hit.t === 1) junction = seg.b;
+        hits.push({ chain, offsetM, point: junction ?? hit.foot, junction, atM: seg.startM + hit.t * seg.lengthM });
+      }
+    }
+  }
+  hits.sort((a, b) => a.offsetM - b.offsetM);
+  const best = hits[0];
+  if (!best) return unavailable('outside-coverage');
+  const positions = new Map();
+  for (const h of hits) {
+    if (h.offsetM > best.offsetM + 1) break;
+    const prior = positions.get(h.chain);
+    if (prior && Math.abs(h.atM - prior.atM) > 3) return unavailable('ambiguous-tap');
+    if (!prior) positions.set(h.chain, h);
+  }
+  // A tap on a shared section endpoint can belong to either recorded path.
+  // Intersecting or closely parallel shapes elsewhere provide no junction evidence.
+  if (positions.size > 1 && [...positions.values()].some(h =>
+    !best.junction || !h.junction || !same(h.junction, best.junction))) return unavailable('ambiguous-tap');
+  return { positions };
+}
+
+// The caller supplies the pinned Ventus distanceKm/distanceToSegmentKm functions.
+// Pins select positions on the mapped line. The measured GPS fix stays independent.
+export function createBristolFootpathRouter(collection, maths) {
+  const chains = chainsFor(readSections(collection), maths);
+  return function route(from, to, excludedSections = []) {
+    if (!Array.isArray(excludedSections) || !excludedSections.every(x => typeof x === 'string')) {
+      return unavailable('invalid-closures');
+    }
+    const blocked = new Set(excludedSections);
+    const fromHits = locate(from, chains, maths);
+    if (fromHits.status) return fromHits;
+    const toHits = locate(to, chains, maths);
+    if (toHits.status) return toHits;
+    const shared = [...fromHits.positions.keys()].filter(chain => toHits.positions.has(chain));
+    if (!shared.length) return unavailable('no-mapped-connection');
+    if (shared.length > 1) return unavailable('ambiguous-tap');
+    const start = fromHits.positions.get(shared[0]), finish = toHits.positions.get(shared[0]);
+    const reverse = finish.atM < start.atM;
+    const [lo, hi] = reverse ? [finish, start] : [start, finish];
+    if (hi.atM - lo.atM < 0.01) return unavailable('same-position');
+    const coordinates = [[...lo.point]];
+    const sectionCodes = [];
+    for (const seg of lo.chain.segments) {
+      const endM = seg.startM + seg.lengthM;
+      if (endM <= lo.atM || seg.startM >= hi.atM) continue;
+      if (blocked.has(seg.code)) return unavailable('excluded-section');
+      if (sectionCodes.at(-1) !== seg.code) sectionCodes.push(seg.code);
+      if (endM < hi.atM) coordinates.push([...seg.b]);
+    }
+    coordinates.push([...hi.point]);
+    if (reverse) {
+      coordinates.reverse();
+      sectionCodes.reverse();
+    }
+    return {
+      status: 'mapped',
+      route: start.chain.route,
+      sectionCodes,
+      geometry: { type: 'LineString', coordinates },
+      distanceM: hi.atM - lo.atM,
+      fromOffsetM: start.offsetM,
+      toOffsetM: finish.offsetM,
+      currentAccess: 'unverified',
+      source: COUNCIL_LAYER,
+    };
+  };
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/pedestrian/mapped-footpaths.test.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB cc0f973c1d293108e8411447a94662406fb8c969
+UTF-8 BYTES 5797 | PHYSICAL LINES 107
+==============================================================================
+BEGIN FILE
+// SPDX-License-Identifier: Apache-2.0
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { createBristolFootpathRouter } from './mapped-footpaths.mjs';
+
+const revision = '8e91b07d8312acca5bcaef43e839f06a3b1d642a';
+const upstream = 'https://raw.githubusercontent.com/Ventusltd/grid-distance-maths/' + revision + '/src/geodesy.mjs';
+const bytes = process.env.SATNAV_GEODESY_FILE
+  ? await readFile(process.env.SATNAV_GEODESY_FILE)
+  : Buffer.from(await (await fetch(upstream)).arrayBuffer());
+const blob = createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
+assert.equal(blob, '5a0320ca6db05273fae14f786b20223b088bc60b');
+const maths = await import('data:text/javascript;base64,' + bytes.toString('base64'));
+const bundle = JSON.parse(await readFile(new URL('bristol-footpaths.geojson', import.meta.url)));
+const route = createBristolFootpathRouter(bundle, maths);
+const source = code => bundle.features.find(f => f.properties.ROUTE_CODE === code).geometry.coordinates;
+const endpoints = (first, last) => [source(first)[0], source(last).at(-1)];
+const route21 = endpoints('BCC/21/10', 'BCC/21/30');
+const route25 = endpoints('BCC/25/10', 'BCC/25/50');
+const route38 = endpoints('BCC/38/10', 'BCC/38/30');
+const section = (code, coords, status = 'FP') => ({ type: 'Feature',
+  properties: { ROUTE_CODE: code, STATUS: status }, geometry: { type: 'LineString', coordinates: coords } });
+const synthetic = features => createBristolFootpathRouter({ ...bundle, features }, maths);
+
+for (const [id, points, expectedM, count] of [
+  ['BCC/21', route21, 578.2, 3], ['BCC/25', route25, 1276.4, 5], ['BCC/38', route38, 342.0, 3],
+]) {
+  test(id + ' follows the mapped geometry in both directions', () => {
+    const forward = route(...points), backward = route(points[1], points[0]);
+    assert.equal(forward.status, 'mapped');
+    assert.equal(forward.route, id);
+    assert.equal(forward.currentAccess, 'unverified');
+    assert.ok(Math.abs(forward.distanceM - expectedM) < 2);
+    assert.equal(forward.sectionCodes.length, count);
+    assert.deepEqual(backward.sectionCodes, [...forward.sectionCodes].reverse());
+    assert.deepEqual(backward.geometry.coordinates, [...forward.geometry.coordinates].reverse());
+    assert.deepEqual(forward.geometry.coordinates[0], points[0]);
+    assert.deepEqual(forward.geometry.coordinates.at(-1), points[1]);
+    const sum = forward.geometry.coordinates.slice(1).reduce((total, b, i) =>
+      total + maths.distanceKm(...forward.geometry.coordinates[i], ...b) * 1000, 0);
+    assert.ok(Math.abs(sum - forward.distanceM) < 0.01);
+    assert.ok(forward.distanceM > maths.distanceKm(...points[0], ...points[1]) * 1000 + 2);
+  });
+}
+
+test('clipping within an original segment excludes off-path taps from geometry', () => {
+  const [a, b] = source('BCC/21/10');
+  const interp = t => a.map((v, i) => v + t * (b[i] - v));
+  const from = interp(0.3), to = interp(0.7);
+  from[1] += 0.00002;
+  const before = [...from];
+  const answer = route(from, to);
+  assert.equal(answer.status, 'mapped');
+  assert.ok(answer.fromOffsetM > 0 && answer.fromOffsetM < 3);
+  assert.notDeepEqual(answer.geometry.coordinates[0], from);
+  assert.equal(answer.geometry.coordinates.length, 2);
+  assert.deepEqual(from, before);
+});
+
+test('coverage, separate routes and identical selections have explicit outcomes', () => {
+  assert.equal(route([0, 0], route21[0]).reason, 'outside-coverage');
+  assert.equal(route([NaN, 52], route21[0]).reason, 'invalid-point');
+  assert.equal(route(route21[0], route38[1]).reason, 'no-mapped-connection');
+  assert.equal(route(route21[0], route21[0]).reason, 'same-position');
+});
+
+test('supplied closure blocks only journeys which use that section', () => {
+  assert.equal(route(...route21, ['BCC/21/20']).reason, 'excluded-section');
+  assert.equal(route(...route21, ['BCC/25/30']).status, 'mapped');
+  assert.equal(route(...route21, null).reason, 'invalid-closures');
+  const coords = source('BCC/21/10');
+  assert.equal(route(coords[0], coords.at(-1), ['BCC/21/20']).status, 'mapped');
+});
+
+const a = [-2.63,51.50], b = [-2.629,51.50], c = [-2.628,51.50], d = [-2.627,51.50];
+test('unknown access and missing section prevent traversing the gap', () => {
+  const go = synthetic([section('BCC/X/10',[a,b]),section('BCC/X/20',[b,c],'FPS'),section('BCC/X/30',[c,d])]);
+  assert.equal(go(a,d).reason, 'no-mapped-connection');
+});
+
+test('sections with a geographic gap cannot be traversed', () => {
+  const go = synthetic([section('BCC/X/10',[a,b]),section('BCC/X/20',[c,d])]);
+  assert.equal(go(a,d).reason, 'no-mapped-connection');
+});
+
+test('an interior line crossing cannot create a mapped pedestrian junction', () => {
+  const p=[-2.6285,51.50], south=[p[0],p[1]-.001], north=[p[0],p[1]+.001];
+  const go=synthetic([section('BCC/X/10',[a,d]),section('BCC/Y/10',[south,north])]);
+  assert.equal(go(p,north).reason,'ambiguous-tap');
+  assert.equal(go(a,north).reason,'no-mapped-connection');
+});
+
+test('source order and feature orientation do not set the walking direction', () => {
+  const go=synthetic([section('BCC/X/20',[b,c]),section('BCC/X/10',[b,a])]);
+  assert.deepEqual(go(a,c).geometry.coordinates,[a,b,c]);
+});
+
+test('snapshot validation and output do not corrupt input or future routes', () => {
+  assert.throws(() => createBristolFootpathRouter({...bundle, source:{url:'unknown'}},maths));
+  assert.throws(() => synthetic([section('BCC/X/10',[a,b]),section('BCC/X/10',[c,d])]));
+  assert.throws(() => synthetic([section('BCC/X/10',[a,[Infinity,51.50]])]));
+  const first=route(...route21);
+  first.geometry.coordinates[1][0]=0;
+  assert.notEqual(route(...route21).geometry.coordinates[1][0],0);
+});
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/perimeter/perimeter.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 392660163d695d7ee0eaf6d6ae7991ea691e131b
+UTF-8 BYTES 3108 | PHYSICAL LINES 50
+==============================================================================
+BEGIN FILE
+// SPDX-License-Identifier: Apache-2.0
+// SV05: Pure local field-perimeter adapter; no GPS, routing or access authority.
+// Source: atlas/parts/202609060254-ventus-corev8engine-polyzone-grabbable.js
+// blob bd3287c17a42bf0bf08b1b75f1d023a5d53795ea. Inject canonical distanceKm.
+// Local simple rings only, <=1000 vertices, latitudes within ±85°, no antimeridian.
+export function buildPerimeter(vertices, maths) {
+  const fail = code => { throw new Error(code); };
+  if (!Array.isArray(vertices) || vertices.length < 3 || vertices.length > 1001) fail("INVALID_VERTEX_COUNT");
+  const valid = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 85;
+  if (!vertices.every(valid)) fail("INVALID_COORDINATE");
+  if (typeof maths?.distanceKm !== "function") fail("MISSING_DISTANCE_MATHS");
+  const same = (a,b) => a[0] === b[0] && a[1] === b[1];
+  const pts = vertices.map(p => p.slice());
+  if (same(pts[0],pts.at(-1))) pts.pop();
+  if (pts.length < 3 || pts.length > 1000) fail("INVALID_VERTEX_COUNT");
+  if (new Set(pts.map(p => p.join(","))).size !== pts.length) fail("DUPLICATE_VERTEX");
+  const lons = pts.map(p => p[0]);
+  if (Math.max(...lons)-Math.min(...lons) >= 180) fail("UNSUPPORTED_LONGITUDE_SPAN");
+  const cross = (a,b,c) => (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+  const on = (a,b,c) => Math.min(a[0],b[0])<=c[0] && c[0]<=Math.max(a[0],b[0]) && Math.min(a[1],b[1])<=c[1] && c[1]<=Math.max(a[1],b[1]);
+  const hit = (a,b,c,d) => {
+    const x=cross(a,b,c), y=cross(a,b,d), z=cross(c,d,a), w=cross(c,d,b);
+    return (x===0&&on(a,b,c))||(y===0&&on(a,b,d))||(z===0&&on(c,d,a))||(w===0&&on(c,d,b))||(Math.sign(x)*Math.sign(y)<0&&Math.sign(z)*Math.sign(w)<0);
+  };
+  const n=pts.length;
+  for(let i=0;i<n;i++){
+    const a=pts[(i+n-1)%n],b=pts[i],c=pts[(i+1)%n];
+    if(cross(a,b,c)===0 && ((a[0]-b[0])*(c[0]-b[0])+(a[1]-b[1])*(c[1]-b[1])>0)) fail("BACKTRACKING_EDGE");
+  }
+  for(let i=0;i<n;i++)for(let j=i+2;j<n;j++){
+    if(i===0&&j===n-1) continue;
+    if(hit(pts[i],pts[(i+1)%n],pts[j],pts[(j+1)%n])) fail("SELF_INTERSECTION");
+  }
+  // Adapted from GridAtlas polyzone _zoneDrawCalcArea: spherical area,
+  // same 6378.137 km radius, subtract constant terms to reduce cancellation.
+  const rad=Math.PI/180, R=6378.137, sin0=Math.sin(pts[0][1]*rad);
+  let sum=0, perimeterM=0, exceedsFollowerSegmentLimit=false;
+  for(let i=0;i<n;i++){
+    const a=pts[i],b=pts[(i+1)%n];
+    const km=maths.distanceKm(...a,...b);
+    if(!Number.isFinite(km)||km<=0) fail("INVALID_EDGE_DISTANCE");
+    perimeterM+=km*1000;
+    if(km>1) exceedsFollowerSegmentLimit=true;
+    sum+=(b[0]-a[0])*rad*((Math.sin(a[1]*rad)-sin0)+(Math.sin(b[1]*rad)-sin0));
+  }
+  const areaM2=Math.abs(sum)*R*R*500000;
+  if(!Number.isFinite(areaM2)||areaM2<=0) fail("DEGENERATE_POLYGON");
+  const closed=()=>[...pts.map(p=>p.slice()),pts[0].slice()];
+  return {perimeterM,areaM2,areaHa:areaM2/10000,polygon:{type:"Polygon",coordinates:[closed()]},plannedWalk:{type:"LineString",coordinates:closed()},exceedsFollowerSegmentLimit,approximate:true,plannedOnly:true};
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/perimeter/perimeter.test.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 04dbf4d02d64a6beb2fc1a3e9e9e5cf4950bdb48
+UTF-8 BYTES 2006 | PHYSICAL LINES 30
+==============================================================================
+BEGIN FILE
+import {buildPerimeter} from './perimeter.mjs';
+function runTests(build) {
+  const rad=Math.PI/180,R=6378.137;
+  const maths={distanceKm(a,b,c,d){const h=Math.sin((d-b)*rad/2)**2+Math.cos(b*rad)*Math.cos(d*rad)*Math.sin((c-a)*rad/2)**2;return 2*R*Math.asin(Math.sqrt(Math.min(1,h)));}};
+  const p=[[0,0],[0.001,0],[0.001,0.001],[0,0.001]], original=JSON.stringify(p);
+  let passed=0;
+  const check=(v,m)=>{if(!v)throw Error(m);passed++;};
+  const rejects=(v,code)=>{let got;try{build(v,maths)}catch(e){got=e.message;}check(got===code,`expected ${code}, got ${got}`);};
+  const a=build(p,maths),b=build([...p,p[0]],maths),c=build([...p].reverse(),maths);
+  check(a.plannedWalk.coordinates.length===5,"closure count");
+  check(JSON.stringify(a.plannedWalk.coordinates[0])===JSON.stringify(a.plannedWalk.coordinates.at(-1)),"return to start");
+  check(Math.abs(a.perimeterM-445.278)<0.01,"known equatorial perimeter");
+  check(Math.abs(a.areaM2-12392.029)<0.1,"known equatorial area");
+  check(a.areaM2===b.areaM2&&a.perimeterM===b.perimeterM,"normalise existing closure");
+  check(Math.abs(a.areaM2-c.areaM2)<1e-6,"orientation independent area");
+  check(JSON.stringify(p)===original,"input immutable");
+  a.polygon.coordinates[0][0][0]=50;
+  check(a.plannedWalk.coordinates[0][0]===0&&p[0][0]===0,"outputs independent");
+  check(!a.exceedsFollowerSegmentLimit&&a.plannedOnly&&a.approximate,"planned semantics");
+  check(build([[0,0],[0.02,0],[0.02,0.02],[0,0.02]],maths).exceedsFollowerSegmentLimit,"long leg flag");
+  rejects([[0,0],[1,1],[0,1],[1,0]],"SELF_INTERSECTION");
+  rejects([[0,0],[1,0],[0,0],[0,1]],"DUPLICATE_VERTEX");
+  rejects([[0,0],[1,0],[0.5,0],[0,1]],"BACKTRACKING_EDGE");
+  rejects([[179,0],[-179,0],[-179,1]],"UNSUPPORTED_LONGITUDE_SPAN");
+  rejects([[0,0],[1,0],[1,90]],"INVALID_COORDINATE");
+  rejects([[0,0],[1,0]],"INVALID_VERTEX_COUNT");
+  rejects([[0,0],[1,0],[2,0]],"BACKTRACKING_EDGE");
+  return passed;
+}
+console.log(`${runTests(buildPerimeter)} perimeter assertions passed`);
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/place.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB 546272b50712ba2f2f3b73f0fe148aa8e2535f1c
+UTF-8 BYTES 2118 | PHYSICAL LINES 27
+==============================================================================
+BEGIN FILE
+// Coordinate contract: GeoJSON order [longitude, latitude], WGS84.
+const modes = new Set(['compass','road_to_field','foot_survey','cable_trench']);
+function coordinate(value,max) {
+  if(typeof value!=='string'||!value.trim()||!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) throw new Error('invalid coordinate');
+  const n=Number(value); if(!Number.isFinite(n)||Math.abs(n)>max) throw new Error('coordinate out of range');return n;
+}
+export function parseDestination(search) {
+  const p=new URLSearchParams(search);
+  for(const k of ['latitude','longitude','to','name','mode','source','id']) if(p.getAll(k).length>1)throw new Error('duplicate '+k);
+  const mode=p.get('mode')??'compass';if(!modes.has(mode))throw new Error('invalid mode');
+  const lat=p.get('latitude'),lon=p.get('longitude'),legacy=p.get('to');
+  if(legacy!==null&&(lat!==null||lon!==null))throw new Error('conflicting coordinates');
+  let pair;
+  if(legacy!==null){const a=legacy.split(',');if(a.length!==2)throw new Error('invalid legacy coordinates');pair=[coordinate(a[1],180),coordinate(a[0],90)];}
+  else if(lat!==null||lon!==null)pair=[coordinate(lon,180),coordinate(lat,90)];
+  else return null;
+  const source=p.get('source'),id=p.get('id');
+  if((source===null)!==(id===null)||source===''||id==='')throw new Error('incomplete asset identity');
+  return {coordinates:pair,mode,name:p.get('name')??'',asset:source===null?null:{source,id},accessStatus:'unverified'};
+}
+export function buildDestination({coordinates,mode='compass',name='',asset=null}){
+  if(!Array.isArray(coordinates)||coordinates.length!==2||!coordinates.every(Number.isFinite))throw new Error('invalid coordinates');
+  const [lon,lat]=coordinates;if(Math.abs(lon)>180||Math.abs(lat)>90||!modes.has(mode))throw new Error('invalid destination');
+  const p=new URLSearchParams({latitude:String(lat),longitude:String(lon),mode,name});
+  if(asset!==null){if(typeof asset.source!=='string'||typeof asset.id!=='string'||!asset.source||!asset.id)throw new Error('invalid asset');p.set('source',asset.source);p.set('id',asset.id);}
+  return '?'+p.toString();
+}
+
+END FILE
+
+==============================================================================
+FILE Ventusltd/gridatlas/tools/satnav/serve.mjs
+COMMIT 2cc9238caaeeac87de71187e9eae3c7823277d38
+GIT BLOB e2f9ff4a027de11b9bcfa18a3ccad1938fe026f1
+UTF-8 BYTES 233 | PHYSICAL LINES 3
+==============================================================================
+BEGIN FILE
+import {createPreviewServer} from '../journey/serve.mjs';
+const server=await createPreviewServer(Number(process.argv[2]||8768));
+console.log(`Native M1 candidate http://127.0.0.1:${server.address().port}/atlas/v/satnav-native-m1/`);
+
+END FILE
