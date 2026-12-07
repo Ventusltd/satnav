@@ -1,0 +1,81 @@
+name: CC-001 national UK road acquisition
+on:
+  push:
+    branches: [engineering/cc001-road-data-step01]
+    paths: ['.github/workflows/uk-road-source.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cc001-uk-road-source
+  cancel-in-progress: false
+
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Osmium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y osmium-tool
+          osmium --version
+      - name: Download and verify national source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p source snapshot
+          base=https://download.geofabrik.de/europe/united-kingdom-latest.osm.pbf
+          curl --fail --location --retry 3 --connect-timeout 30 --max-time 1800 "$base" -o source/united-kingdom-latest.osm.pbf
+          curl --fail --location --retry 3 "$base.md5" -o source/united-kingdom-latest.osm.pbf.md5
+          cd source
+          md5sum -c united-kingdom-latest.osm.pbf.md5
+          sha256sum united-kingdom-latest.osm.pbf > ../snapshot/source.sha256
+          cp united-kingdom-latest.osm.pbf.md5 ../snapshot/source.md5
+          osmium fileinfo -j united-kingdom-latest.osm.pbf > ../snapshot/source-info.json
+      - name: Extract national roads and footpaths with source topology
+        shell: bash
+        run: |
+          set -euo pipefail
+          osmium tags-filter source/united-kingdom-latest.osm.pbf \
+            n/highway w/highway r/highway 'r/type=restriction*' \
+            -o source/uk-roads.osm.pbf
+          osmium check-refs source/uk-roads.osm.pbf
+          osmium fileinfo -e -j source/uk-roads.osm.pbf > snapshot/roads-info.json
+          test -s source/uk-roads.osm.pbf
+          (cd source && sha256sum uk-roads.osm.pbf) > snapshot/roads.sha256
+          if [ "$(stat -c %s source/uk-roads.osm.pbf)" -lt 1900000000 ]; then
+            mv source/uk-roads.osm.pbf snapshot/
+          else
+            split -b 1800000000 -d -a 4 source/uk-roads.osm.pbf snapshot/uk-roads.osm.pbf.part-
+          fi
+          cat > snapshot/NOTICE.txt <<'EOF'
+          Contains OpenStreetMap data © OpenStreetMap contributors, ODbL 1.0.
+          https://www.openstreetmap.org/copyright
+          Source extract: https://download.geofabrik.de/europe/united-kingdom.html
+          Scope: UK (Great Britain and Northern Ireland), all highway-tagged objects
+          and road restriction relations with referenced objects retained by Osmium.
+          This is acquisition, not a routable graph or access certification.
+          Way references checked; relation completeness and routing not certified.
+          If split, concatenate numbered parts in order and check roads.sha256.
+          EOF
+          (cd snapshot && sha256sum -- * > SHA256SUMS)
+          du -h snapshot/*
+      - name: Store exact national snapshot in SatNav repository release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="uk-road-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft --latest=false --title "UK roads source $GITHUB_RUN_ID" \
+            --notes "National OSM highway acquisition only. ODbL 1.0. No application or Pages deployment. See NOTICE, source and output checksums."
+          gh release upload "$tag" snapshot/* --repo "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
