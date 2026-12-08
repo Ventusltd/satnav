@@ -1,0 +1,55 @@
+{
+  "upstream": "osmandapp/OsmAnd",
+  "commit": "4bdad35e88018fc14dbda0a61250440f1826e362",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha": "54072109bde455fddd9cb03aa4ba55c9983076ae"
+    },
+    {
+      "path": "AUTHORS.md",
+      "sha": "4bd385f62a3299717dce4f3a2248e30749a7cb22"
+    },
+    {
+      "path": "OsmAnd-java/src/main/java/net/osmand/router/BinaryRoutePlanner.java",
+      "sha": "0968bb945d0776af24a792a85a5b5a4e4a07ef9a"
+    },
+    {
+      "path": "README.md",
+      "sha": "3371bba7e92821a66e733823d311514374af6c20"
+    },
+    {
+      "path": "OsmAnd-java/src/main/java/net/osmand/router/HHRoutePlanner.java",
+      "sha": "4db6cb795f75edb3c68c96cf1992442753b7876e"
+    },
+    {
+      "path": "OsmAnd-java/src/main/java/net/osmand/router/HHRouteDataStructure.java",
+      "sha": "85b7846d1fb0b7fa903dfa2f69e507b0e0c0a7e9"
+    },
+    {
+      "path": "OsmAnd-java/src/main/java/net/osmand/router/GeneralRouter.java",
+      "sha": "972b6658f9107323bdd16c737b3f3bfe8a3e6b7a"
+    },
+    {
+      "path": "OsmAnd-java/src/main/java/net/osmand/router/MissingMapsCalculator.java",
+      "sha": "e181fc9176ce3d5164bd43c0af6efa69429c5dbf"
+    },
+    {
+      "path": "OsmAnd-java/src/main/java/net/osmand/router/TurnType.java",
+      "sha": "d7c409cbdbd2063f19018569ef324566a3245152"
+    },
+    {
+      "path": "OsmAnd-java/src/main/java/net/osmand/binary/BinaryHHRouteReaderAdapter.java",
+      "sha": "a3e2e273d7a8a69523321af547f07024eec8d5cc"
+    },
+    {
+      "path": "OsmAnd-java/src/main/java/net/osmand/binary/BinaryMapRouteReaderAdapter.java",
+      "sha": "eb24eb00fd9655548135e45c0bf705720153917d"
+    },
+    {
+      "path": "OsmAnd-java/src/main/java/net/osmand/router/RouteResultPreparation.java",
+      "sha": "0c6765c99b5b1bccbf66accf78c66f40eab9da60"
+    }
+  ],
+  "errors": []
+}

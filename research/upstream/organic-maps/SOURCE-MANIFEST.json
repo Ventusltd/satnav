@@ -1,0 +1,39 @@
+{
+  "upstream": "organicmaps/organicmaps",
+  "commit": "389c466cf6c90d229cf2256b011a822fe6f36cee",
+  "files": [
+    {
+      "path": "NOTICE",
+      "sha": "04a0f7c7921a1613020ad25b788e3f76304a2127"
+    },
+    {
+      "path": ".reuse/dep5",
+      "sha": "cd0177f30a8caff9040f84a87aed5d0cdf605583"
+    },
+    {
+      "path": "libs/routing/base/astar_algorithm.hpp",
+      "sha": "4b986b0c508c3738dc2be4b354120417c382f57d"
+    },
+    {
+      "path": "LICENSES/Apache-2.0.txt",
+      "sha": "137069b823873b8bcf42979bcf8e9371052d26a2"
+    },
+    {
+      "path": "libs/routing/cross_mwm_connector.hpp",
+      "sha": "64312c2387557b552eb65aa2144af46c1f63fdbb"
+    },
+    {
+      "path": "libs/routing/cross_mwm_graph.cpp",
+      "sha": "fe2d488bc915997dc2e21dd43c65c89ae7f06160"
+    },
+    {
+      "path": "libs/routing/base/followed_polyline.cpp",
+      "sha": "07a84d456faf93c84fd83f3e94aca49befc32c6e"
+    },
+    {
+      "path": "libs/routing/directions_engine.cpp",
+      "sha": "0d6ebe1436e88409ad8ff32861f8d5cf96590085"
+    }
+  ],
+  "errors": []
+}

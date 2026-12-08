@@ -1,0 +1,15 @@
+{
+  "upstream": "comaps/comaps",
+  "commit": "2116683ed099df3a271099d2bbcc81c0d583480d",
+  "files": [
+    {
+      "path": "libs/routing/routing_tests/cross_border_graph_tests.cpp",
+      "sha": "e017a6a5756611d87a848edd5af09ae8deeb4e96"
+    },
+    {
+      "path": "libs/routing/routing_tests/routing_session_test.cpp",
+      "sha": "565d6ca875216e3ec316e4e4a938b4f0d125077e"
+    }
+  ],
+  "errors": []
+}

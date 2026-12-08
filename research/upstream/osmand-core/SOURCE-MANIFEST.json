@@ -1,0 +1,19 @@
+{
+  "upstream": "osmandapp/OsmAnd-core",
+  "commit": "ffd22a2fc49b94f284fed2d01dd70bfd35e6b13f",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha": "caea8c0ddfecdb50859ea9ecd1e1cad90299be6c"
+    },
+    {
+      "path": "src/Routing/RoutePlanner.cpp",
+      "sha": "9332359e1f0ac5ab28db157b96d8c6fe78457e88"
+    },
+    {
+      "path": "src/Routing/RoutePlanner_Analyzer.cpp",
+      "sha": "f415b677c0e87e3181afeb18be782e5bedc6ee9a"
+    }
+  ],
+  "errors": []
+}
