@@ -1,0 +1,35 @@
+{
+  "upstream": "comaps/comaps",
+  "commit": "2116683ed099df3a271099d2bbcc81c0d583480d",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha": "67db8588217f266eb561f75fae738656325deac9"
+    },
+    {
+      "path": "NOTICE",
+      "sha": "6e16c86cb09fab235d1393bea05479e77758c7aa"
+    },
+    {
+      "path": "libs/routing/base/astar_algorithm.hpp",
+      "sha": "f428e5d5cc1a437a08513910217b786be5cb8a67"
+    },
+    {
+      "path": "libs/routing/cross_mwm_graph.cpp",
+      "sha": "a936b708aece859917a9014d8ebc4a86d245aff2"
+    },
+    {
+      "path": "libs/routing/directions_engine.cpp",
+      "sha": "94712b85023147304d2e7d5448b5a08292b4bd69"
+    },
+    {
+      "path": "libs/routing/cross_mwm_connector.hpp",
+      "sha": "550aa9cfb7f7166e0ea4b501e250fadf9acdcabc"
+    },
+    {
+      "path": "libs/routing/base/followed_polyline.cpp",
+      "sha": "db262eef7ccfb42d974c6a2a92c188cea3c27a00"
+    }
+  ],
+  "errors": []
+}
