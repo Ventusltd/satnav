@@ -1,0 +1,35 @@
+{
+  "upstream": "abrensch/brouter",
+  "commit": "506b699b74383d1bf5a070bf445d4c8d520f1912",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha": "2ec5ed263b24c45945a470fdccc4e86a0573d311"
+    },
+    {
+      "path": "README.md",
+      "sha": "e2e4b98d622e582e53b4c2222b6364a91de102c3"
+    },
+    {
+      "path": "brouter-core/src/main/java/btools/router/SearchBoundary.java",
+      "sha": "bccda73ac22891b88cfddfbf9384f648f7e0732d"
+    },
+    {
+      "path": "brouter-core/src/main/java/btools/router/RoutingEngine.java",
+      "sha": "9a62c8cc1c06d29019d86cb6e10ebfe82be71e6a"
+    },
+    {
+      "path": "brouter-core/src/main/java/btools/router/VoiceHintProcessor.java",
+      "sha": "c0e334798210ee91acdb8ca25a64101f89b4df32"
+    },
+    {
+      "path": "brouter-map-creator/src/main/java/btools/mapcreator/NodeCutter.java",
+      "sha": "0464f30487b5691b3517200106f8c39521d9a049"
+    },
+    {
+      "path": "brouter-map-creator/src/main/java/btools/mapcreator/WayCutter.java",
+      "sha": "5bdb71e162d7d54cc6e60631f564d2605b520087"
+    }
+  ],
+  "errors": []
+}
