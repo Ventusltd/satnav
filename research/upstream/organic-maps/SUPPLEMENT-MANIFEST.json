@@ -1,0 +1,15 @@
+{
+  "upstream": "organicmaps/organicmaps",
+  "commit": "389c466cf6c90d229cf2256b011a822fe6f36cee",
+  "files": [
+    {
+      "path": "libs/routing/routing_tests/astar_algorithm_test.cpp",
+      "sha": "02fc182bad34b28b183af3b03786ef154577d3cb"
+    },
+    {
+      "path": "libs/routing/routing_tests/cross_mwm_connector_test.cpp",
+      "sha": "141cea292ebba762150f02f1e3f0963b8c03fd12"
+    }
+  ],
+  "errors": []
+}

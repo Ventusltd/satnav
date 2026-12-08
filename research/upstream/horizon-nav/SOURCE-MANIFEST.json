@@ -1,0 +1,43 @@
+{
+  "upstream": "benbishop028-arch/Horizon-Maps",
+  "commit": "0bf54739e97046800e9422f307710ba91f7e4356",
+  "files": [
+    {
+      "path": "ARCHITECTURE.md",
+      "sha": "77fc966ef38e63bd213e04099b97c9c8763aff98"
+    },
+    {
+      "path": "README.md",
+      "sha": "6161d83cc4446c89187600d9b14be297129817fe"
+    },
+    {
+      "path": "app/src/main/kotlin/com/headunit/launcher/OfflineRouter.kt",
+      "sha": "f41b70d80c94d05d5d5c8f32fcf1982a44ae47ae"
+    },
+    {
+      "path": "app/src/main/kotlin/com/headunit/launcher/NavigationPolicy.kt",
+      "sha": "36388e5f7a5f02f8d6cb99dba2e26bfaad18c38f"
+    },
+    {
+      "path": "LICENSE",
+      "sha": "f288702d2fa16d3cdf0035b15a9fcbc552cd88e7"
+    },
+    {
+      "path": "app/src/main/kotlin/com/headunit/launcher/RouteMatcher.kt",
+      "sha": "613891471a2b068a06cd228e283a16b7018de467"
+    },
+    {
+      "path": "app/src/main/kotlin/com/headunit/launcher/OfflineRouteCoveragePolicy.kt",
+      "sha": "b36bfa1f1220853a4ff1977ddcd09a7523d4d864"
+    },
+    {
+      "path": "app/src/test/kotlin/com/headunit/launcher/NavigationPolicyTest.kt",
+      "sha": "e01ef06120c3ebd857f68d057741619df47d8a50"
+    },
+    {
+      "path": "app/src/test/kotlin/com/headunit/launcher/RouteMatcherTest.kt",
+      "sha": "3c21c64e3ebcdc1d1d734e37f5edc247ab948fca"
+    }
+  ],
+  "errors": []
+}

@@ -1,0 +1,19 @@
+{
+  "upstream": "abrensch/brouter",
+  "commit": "506b699b74383d1bf5a070bf445d4c8d520f1912",
+  "files": [
+    {
+      "path": "brouter-core/src/test/java/btools/router/RoutingEngineTest.java",
+      "sha": "1fb4364f5092803b2326ed1f3b5e7580c1dc7889"
+    },
+    {
+      "path": "brouter-mapaccess/src/main/java/btools/mapaccess/NodesCache.java",
+      "sha": "53efcdc82db13e4e7ab2a84c28df838047587a3f"
+    },
+    {
+      "path": "brouter-mapaccess/src/main/java/btools/mapaccess/PhysicalFile.java",
+      "sha": "0ea3af787502fd432be01cadf9182aa60819c864"
+    }
+  ],
+  "errors": []
+}
