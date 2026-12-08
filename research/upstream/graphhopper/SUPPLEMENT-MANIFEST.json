@@ -1,0 +1,27 @@
+{
+  "upstream": "graphhopper/graphhopper",
+  "commit": "7166eb35baf122edd3cbd6cf87c6ed5561513535",
+  "files": [
+    {
+      "path": "core/src/test/java/com/graphhopper/reader/osm/RestrictionTagParserTest.java",
+      "sha": "9971c293ddeaf75b0bf266d3c3b6fe2cb217aa1b"
+    },
+    {
+      "path": "core/src/test/java/com/graphhopper/routing/AStarBidirectionTest.java",
+      "sha": "b091c3e6f553f99817707c558cf8264e1bca8909"
+    },
+    {
+      "path": "core/src/test/java/com/graphhopper/routing/EdgeBasedRoutingAlgorithmTest.java",
+      "sha": "e6027f2c7ff1854e0de94db1f3d6c96745c9a60a"
+    },
+    {
+      "path": "core/src/test/java/com/graphhopper/routing/CHQueryWithTurnCostsTest.java",
+      "sha": "ba019eabbe60f63f285cb6835f98adb097b3b193"
+    },
+    {
+      "path": "core/src/test/java/com/graphhopper/routing/InstructionsFromEdgesTest.java",
+      "sha": "45117df4d02c448e319b17d77e10e468cfca00af"
+    }
+  ],
+  "errors": []
+}

@@ -1,0 +1,19 @@
+{
+  "upstream": "osmandapp/OsmAnd",
+  "commit": "4bdad35e88018fc14dbda0a61250440f1826e362",
+  "files": [
+    {
+      "path": "OsmAnd-java/src/test/java/net/osmand/shared/compat/RoutePlannerCompatTest.java",
+      "sha": "b8e35841ffb48cde3bfc6b67e8ca3c54af86709c"
+    },
+    {
+      "path": "OsmAnd-java/src/test/java/net/osmand/shared/compat/HHRoutePlannerCompatTest.java",
+      "sha": "146d2369e565fcb45c7781d7bf5cea3fc31b6a8a"
+    },
+    {
+      "path": "OsmAnd-java/src/test/java/net/osmand/router/HHRoutePlannerSelectBestRoutingFilesTest.java",
+      "sha": "ece53a3132e967fd074b2bcf7355ac5e54706440"
+    }
+  ],
+  "errors": []
+}
