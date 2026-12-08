@@ -1,0 +1,47 @@
+{
+  "upstream": "graphhopper/graphhopper",
+  "commit": "7166eb35baf122edd3cbd6cf87c6ed5561513535",
+  "files": [
+    {
+      "path": "NOTICE.md",
+      "sha": "706566e87073c62111a3f81208c1f4d36310e190"
+    },
+    {
+      "path": "LICENSE.txt",
+      "sha": "5471dc10377b76db85a2feca7a99a7eef4980ba8"
+    },
+    {
+      "path": "core/src/main/java/com/graphhopper/routing/AStar.java",
+      "sha": "fd8c37790eba9ce7554afbeb83f7b61d033d71b8"
+    },
+    {
+      "path": "README.md",
+      "sha": "d9ca777cc0898dfe2d62eaab18c2c4bd624b862e"
+    },
+    {
+      "path": "core/src/main/java/com/graphhopper/routing/AStarBidirection.java",
+      "sha": "3b4c1527bfdfd38f746ab1d16052a9bcbddaa2be"
+    },
+    {
+      "path": "core/src/main/java/com/graphhopper/reader/osm/OSMRestrictionConverter.java",
+      "sha": "df97b0d1404cc7bfed253cbe5e24dffea2627bf9"
+    },
+    {
+      "path": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+      "sha": "7628c38bea2c96f09cd42edc76d515da52ff0890"
+    },
+    {
+      "path": "core/src/main/java/com/graphhopper/reader/osm/RestrictionTopology.java",
+      "sha": "7a67b95068bc0f9e7284dbf3ff63b42c8607d731"
+    },
+    {
+      "path": "core/src/main/java/com/graphhopper/reader/osm/WaySegmentParser.java",
+      "sha": "02e52e5d78233c60500bf7a8d62b7cedfdef27d5"
+    },
+    {
+      "path": "core/src/main/java/com/graphhopper/reader/osm/WayToEdgeConverter.java",
+      "sha": "3c009369c3096276f159491988128a9842b91cda"
+    }
+  ],
+  "errors": []
+}

@@ -1,0 +1,31 @@
+{
+  "upstream": "navit-gps/navit",
+  "commit": "28fb59492fc4d16629fc9d16216fe600d9e67312",
+  "files": [
+    {
+      "path": "GPL-2",
+      "sha": "d511905c1647a1e311e8b20d5930a37a9c2531cd"
+    },
+    {
+      "path": "COPYING",
+      "sha": "e460889b1343d7d6c36b360244353bd48fda8148"
+    },
+    {
+      "path": "LGPL-2",
+      "sha": "995a872fe36dd99219d80723c96f15b83739e5bf"
+    },
+    {
+      "path": "navit/route.c",
+      "sha": "1a93b28c4ab22ded6d922eaaa90c1172b50c31db"
+    },
+    {
+      "path": "navit/navigation.c",
+      "sha": "ef826d50451ae39bf4a2ba288ebee5005398eea2"
+    },
+    {
+      "path": "navit/maptool/tile.c",
+      "sha": "81c4e69ab22309cc4404f96b9efef2e4a7af2554"
+    }
+  ],
+  "errors": []
+}
